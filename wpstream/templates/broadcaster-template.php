@@ -42,6 +42,8 @@ wp_localize_script( 'wpstream-broadcaster-host', 'wpstreamBroadcastHost', array(
     'settingsLocked' => __( 'Stop the channel before changing settings.', 'wpstream' ), 'statusUnavailable' => __( "Couldn't read this channel's status, so its settings can't be changed right now.", 'wpstream' ), 'saved' => __( 'Channel settings saved.', 'wpstream' ),
     'error' => __( 'Unable to confirm channel status. Please retry.', 'wpstream' ),
     'statsLoading' => esc_html__( 'Loading…', 'wpstream' ), 'statsNa' => esc_html__( 'NA', 'wpstream' ),
+    // Statistics chart axis labels and units.
+    'chartNow' => __( 'now', 'wpstream' ), 'chartStart300' => __( '5 min ago', 'wpstream' ), 'chartStart18000' => __( '5 hours ago', 'wpstream' ), 'unitViewers' => __( 'viewers', 'wpstream' ), 'unitBitrate' => __( 'kbps', 'wpstream' ),
     'createUrl' => current_user_can( 'edit_posts' ) ? admin_url( 'admin.php?page=wpstream_live_channels&library_new=channel' ) : '',
 ) );
 }

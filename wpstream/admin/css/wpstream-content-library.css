@@ -73,6 +73,13 @@
 .library-usage-meter>span{display:block;height:100%;background:linear-gradient(90deg,var(--usage-accent),var(--usage-cyan));border-radius:999px}
 .library-usage-viewer .library-usage-meter>span{background:linear-gradient(90deg,#FFEDD5,#F59E0B)}
 .library-usage-recording .library-usage-meter>span{background:linear-gradient(90deg,#10B981,#34D399)}
+/* Usage rows hidden because no cap is known stay hidden whatever display their own rule sets. */
+.library-usage-item [hidden]{display:none}
+/* The dropdown meter and badge take the warning or danger colour of the pill meter, whatever the metric. */
+.library-usage-item:has(.library-usage-mini-fill.is-warn) .library-usage-meter>span{background:linear-gradient(90deg,#F59E0B,#FB923C)}
+.library-usage-item:has(.library-usage-mini-fill.is-danger) .library-usage-meter>span{background:linear-gradient(90deg,#EF4444,#FB7185)}
+.library-usage-item:has(.library-usage-mini-fill.is-warn) .library-usage-percent{background:#FEF3C7;color:#B45309}
+.library-usage-item:has(.library-usage-mini-fill.is-danger) .library-usage-percent{background:#FEE2E2;color:#B91C1C}
 .library-usage-labels{display:flex;justify-content:space-between;margin-top:6px;font-size:11.5px;color:var(--usage-text-3)}
 .library-usage-popover dl{margin:14px 0 0}
 .library-usage-popover dl>div{display:flex;align-items:center;gap:8px;padding:8px 0 2px;border-top:1px solid var(--usage-border);font-size:12.5px;font-weight:600;color:var(--usage-text-2)}
@@ -116,7 +123,8 @@
 .wpstream-library .library-table tbody tr:is(:last-child,:has(+tr.library-editor[hidden]:last-child))>:first-child{border-bottom-left-radius:11px}
 .wpstream-library .library-table tbody tr:is(:last-child,:has(+tr.library-editor[hidden]:last-child))>:last-child{border-bottom-right-radius:11px}
 /* Desktop rows respond to the pointer and to keyboard focus. Actions stay visible at all times, so touch needs no hover. */
-@media(min-width:783px){.wpstream-library .library-table tbody tr:is([data-content-id],.wpstream_video_wrapper):is(:hover,:focus-within)>*{background:var(--wpstream-brand-surface)}}
+/* The desktop table rules are written as "not the phone layout": on a scaled display a window can be between 782 and 783 pixels wide, and it must still get one of the two layouts. */
+@media not all and (max-width:782px){.wpstream-library .library-table tbody tr:is([data-content-id],.wpstream_video_wrapper):is(:hover,:focus-within)>*{background:var(--wpstream-brand-surface)}}
 .wpstream-library .library-table td.library-title{width:100%}
 .library-item{display:flex;align-items:center;gap:14px;min-width:0}
 .library-item-text{flex:1;min-width:0}
@@ -190,7 +198,8 @@
 /* Saved confirmation on the row itself, and a running-time slot with no value takes no space or separator. */
 .library-row-saved{flex:none;margin-left:8px;color:#0B7A4B;font-size:12px;font-weight:600}
 .library-meta>:empty{display:none}
-@media(min-width:783px){.wpstream-library .library-table td.library-title{max-width:0}.wpstream-library .library-table :is(th,td):first-child{padding-left:20px}.wpstream-library .library-table :is(th,td):last-child{padding-right:20px}}
+/* Desktop layout ("not the phone layout", as above): the title cell may shrink and the outer cells get side padding. */
+@media not all and (max-width:782px){.wpstream-library .library-table td.library-title{max-width:0}.wpstream-library .library-table :is(th,td):first-child{padding-left:20px}.wpstream-library .library-table :is(th,td):last-child{padding-right:20px}}
 .library-pagination{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px;margin-top:14px}
 .library-count{font-size:13px;color:var(--library-secondary)}
 .library-pagination-links{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
@@ -204,7 +213,7 @@
 .library-files td[data-label=Type]{white-space:nowrap}
 @media(max-width:782px){.wpstream-library .library-table.library-files thead{display:none}}
 /* Cells sit on the row's centre line. An open preview makes the row tall, so that row aligns to the top instead, and Type and Actions take the tile's height to stay centred on it. */
-@media(min-width:783px){.wpstream-library .library-table.library-files tbody tr:has(.library-preview) td{vertical-align:top}.wpstream-library .library-table.library-files tbody tr:has(.library-preview) td[data-label=Type]{line-height:45px}.wpstream-library .library-table.library-files tbody tr:has(.library-preview) td>.library-actions{min-height:45px}}
+@media not all and (max-width:782px){.wpstream-library .library-table.library-files tbody tr:has(.library-preview) td{vertical-align:top}.wpstream-library .library-table.library-files tbody tr:has(.library-preview) td[data-label=Type]{line-height:45px}.wpstream-library .library-table.library-files tbody tr:has(.library-preview) td>.library-actions{min-height:45px}}
 /* A file row ends like a channel or video row: Create video, then the menu with the rest. */
 .wpstream-library .library-table.library-files td>.library-actions.library-recording-actions{justify-content:flex-end;gap:8px}
 
@@ -263,7 +272,7 @@
 .wpstream-settings-page .wpstream_option_wrapper,.wpstream-settings-page .options_wrapper{float:none;width:100%;max-width:none;min-width:0;box-sizing:border-box}
 .wpstream-settings-page .wpstream_option_wrapper{display:block}
 /* The tab title and its Video Help link share one row, at the width of the fields below. */
-.wpstream-settings-page .wpstream-settings-tab-head{display:flex;align-items:center;justify-content:space-between;gap:16px;max-width:720px;margin:26px 0 20px}
+.wpstream-settings-page .wpstream-settings-tab-head{display:flex;align-items:center;justify-content:flex-start;gap:16px;max-width:720px;margin:0 0 20px}
 .wpstream-settings-page .wpstream-settings-section-title{font-size:14px;margin:0}
 /* Every label sits above its control, in one column of a comfortable reading width. */
 .wpstream-settings-page .wpstream_option{display:grid;grid-template-columns:minmax(0,1fr);gap:6px;float:none;width:100%;max-width:720px;margin:0 0 22px;padding:0;box-sizing:border-box}
@@ -306,3 +315,11 @@
 .library-row-notice{margin:0;color:#b32d2e}.library-row-notice:empty,.library-row-status:empty{display:none}.library-row-status{margin:8px 0;color:#0B7A4B;font-weight:600}
 /* Settings buttons share the 8px control corner used on the channel and video lists. */
 .wpstream-settings-page.theme_options_tab_wpstream .wpstream_button,.wpstream-settings-page.theme_options_tab_wpstream .wpstream-image-upload-wrapper .wpstream-image-upload-buttons .button{border-radius:8px}
+/* The channel-created confirmation is centred at the width of the settings column. */
+.library-video-success.library-channel-success{max-width:720px;margin:24px auto;box-sizing:border-box}
+/* The record option: checkbox and label on one row, the help text below the label. */
+.library-record-option{display:grid;grid-template-columns:auto 1fr;gap:2px 10px;align-items:center;margin:14px 0}
+.library-record-option small{grid-column:2;color:var(--library-secondary)}
+/* Cancel is a quiet text link next to the primary button, coloured only on hover. */
+.wpstream-library a.library-video-cancel{color:var(--library-secondary);font-weight:500;text-decoration:none}
+.wpstream-library a.library-video-cancel:hover{color:var(--wpstream-brand-accent)}

@@ -4,7 +4,7 @@ Tags: live streaming, video streaming, video on demand, pay per view, live shopp
 Requires at least: 5.8
 Tested up to: 7.0
 Requires PHP: 7.1
-Stable tag: 4.15.1
+Stable tag: 4.15.2
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -62,7 +62,7 @@ Read more about WpStream's approach to <a href="https://wpstream.net/free-speech
 
 <h3>Add players and video lists to your pages</h3>
 
-Each live channel and on-demand video has its own page. To place a player elsewhere, use the WpStream Player block, Elementor or WPBakery element, or shortcode.
+Each live channel and on-demand video has its own page. To place a player elsewhere, use the [wpstream_player] shortcode (in the block editor, add it with the Shortcode block) or the WpStream Player element for Elementor or WPBakery.
 
 Use channel and video lists to help viewers find current broadcasts and available recordings. See the <a href="https://wpstream.net/wpstream-shortcodes/" target="_blank">player and listing documentation</a>.
 
@@ -145,6 +145,25 @@ Please report security bugs found in the source code of the WpStream plugin thro
 
 
 == Changelog ==
+
+= 4.15.2 =
+* Fix - Password-protected videos and channels show no player, and give no playback link, until the visitor enters the password
+* Fix - Search engines no longer see the description and video details of a password-protected video or channel
+* Fix - A cancelled or expired variable subscription no longer grants access through an older paid order
+* Fix - Visitors cannot play draft or private videos and channels; their authors can still preview them
+* Fix - The wpstream_user_is_entitled filter now applies to guests too
+* Fix - Uninstalling WpStream deletes only WpStream's own settings, never another plugin's settings with a similar name
+* Fix - Renaming a video or channel in the content library keeps all of its subscription plans, not just the first one
+* Fix - Active subscribers to a variable subscription receive the decryption key for protected videos
+* Fix - Videos and channels sold as variable subscriptions appear in the content library and can be edited there
+* Fix - After a failed channel switch in the browser broadcaster, the Start button works again instead of staying disabled
+* Fix - A subscription product page no longer shows a critical error when WooCommerce Subscriptions is deactivated
+* Fix - The order confirmation page and email show access links for every video and channel in the order, whatever the order of the cart items
+* Fix - A video bought as a guest appears in My Account once the buyer signs in with the same email
+* Fix - WooCommerce product pages no longer leave an unclosed wrapper that could break the theme layout
+* Fix - The Elementor integration loads on PHP 7.1 to 7.3, as the plugin requirements promise
+* Fix - On sites with a persistent object cache (Redis, Memcached), the one-time storage upgrade no longer reruns on every page load
+* Fix - Updating only WpStream from the Plugins screen clears the saved WpStream token, so a fresh one is requested, without PHP warnings
 
 = 4.15.1 =
 * Fix - A customer who cancels a subscription keeps watching until the paid period ends, instead of losing access the moment they cancel

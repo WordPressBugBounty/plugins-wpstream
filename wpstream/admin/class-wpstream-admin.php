@@ -117,7 +117,7 @@ class Wpstream_Admin {
         $this->global_event_options = array(
             'record'        => array(
                 'name'      => esc_html__('Record Live Stream','wpstream'),
-                'details'   => esc_html__('If enabled, live streams will be recorded and saved to your library.','wpstream'),
+                'details'   => esc_html__('If enabled, live streams will be recorded and saved to Unused media files, where you can publish them as videos.','wpstream'),
                 'defaults'  => 'no',
             ),
             'view_count'    => array(
@@ -515,7 +515,7 @@ class Wpstream_Admin {
                         ),
                 3  =>  array(
                             'tab'       =>  'general_options',
-                            'label'     =>  esc_html__('Non Admin Streamers Channel Type.','wpstream'),
+                            'label'     =>  esc_html__('Non-Admin Streamers Channel Type','wpstream'),
                             'name'      =>  'user_streaming_channel_type',
                             'type'      =>  'select',
                             'select_values'=>array(
@@ -620,7 +620,7 @@ class Wpstream_Admin {
                         'name' => 'player_logo',
                         'label' => esc_html__('Logo for the video player','wpstream'),
                         'type' => 'image',
-                        'details' => esc_html__('This logo will be displayed on the the video player.','wpstream'),
+                        'details' => esc_html__('This logo will be displayed on the video player.','wpstream'),
                         'default' => '',
                         'image_size' => 'thumbnail',
                 ),
@@ -1073,7 +1073,7 @@ class Wpstream_Admin {
                                                 print '<div class="settings_details">'.wp_kses_post( $option['details'] ).'</div>';
                                                 print '<label class="wpstream_switch">
                                                       <input type="hidden" class="wpstream_event_option_itemc" value="0" name="'.esc_attr( $option['name'] ).'" >
-                                                      <input type="checkbox" class="wpstream_event_option_itemc" value="1" name="'.esc_attr( $option['name'] ).'" ';
+                                                      <input type="checkbox" class="wpstream_event_option_itemc" value="1" name="'.esc_attr( $option['name'] ).'" aria-label="'.esc_attr( wp_strip_all_tags( $option['label'] ) ).'" ';
                                                 if( intval($options_value) !==0 ){
                                                     print ' checked ';
                                                 }
@@ -1749,21 +1749,30 @@ class Wpstream_Admin {
         public function wpstream_present_media_upload( $compact = false ){
             $to_return='';
 
-            // Refuse when the account is out of storage/data quota.
-            if ( ! $this->main->quota_manager->has_storage_quota( null, 'recordings_screen' ) ) {
-                return '<div class="wpstream_upload_alert">'.esc_html__('You don\'t have enough cloud storage or data to upload a new item. Please delete some videos or upgrade your plan.','wpstream').'</div>';
+            // Refuse when the account has no room for another file, naming the allowance its plan uses:
+            // hours plans keep files against Recording Hours, data plans against cloud storage.
+            $quota = $this->main->quota_manager->get_live_quota_data( 'recordings_screen' );
+            if ( ! $this->main->quota_manager->has_storage_quota( $quota, 'recordings_screen' ) ) {
+                $hours  = is_array( $quota ) && ! empty( $quota['use_streaming_hours'] );
+                $reason = $hours
+                    ? __( 'You have no Recording Hours left, so a new video cannot be uploaded. Delete videos you no longer need or upgrade your plan.', 'wpstream' )
+                    : __( 'You don\'t have enough cloud storage or data to upload a new item. Please delete some videos or upgrade your plan.', 'wpstream' );
+                // The uploader is printed by the server. The blocker names the allowance it waits for, so the
+                // page script can offer a reload as soon as the quota poll reports that allowance is back.
+                return '<div class="wpstream_upload_alert" data-upload-needs="' . esc_attr( $hours ? 'available_storage_hours' : 'available_storage_mb' ) . '" data-text-refilled="' . esc_attr__( 'You can upload again.', 'wpstream' ) . '" data-text-reload="' . esc_attr__( 'Reload to upload', 'wpstream' ) . '">' . esc_html( $reason ) . '</div>';
             }
 
             // Request the signed S3 POST fields from the cloud API.
             $formInputs=$this->main->wpstream_live_connection->wpstream_get_signed_form_upload_data();
 
-            // On failure, show either a "not connected" or an "out of quota" message.
+            // On failure, show either a "not connected" message or that the upload could not be prepared.
+            // The allowance was checked above, so a failure here is not a reason to delete videos or upgrade.
             if( !$formInputs['success'] ){
                 if ($formInputs['error'] == 'not_connected'){
                     $to_return.='<div class="wpstream_upload_container">'.esc_html__('Not connected. Please connect to WpStream to upload videos.','wpstream').'</div>';
                 }
                 else {
-                    $to_return.='<div class="wpstream_upload_alert">'.esc_html__('You don\'t have enough cloud storage and data to upload a new item. Please delete some videos or upgrade your plan.','wpstream').'</div>';
+                    $to_return.='<div class="wpstream_upload_alert">'.esc_html__('The upload could not be prepared. Please reload this page and try again in a few minutes.','wpstream').'</div>';
                 }
                 return $to_return;
             }
@@ -2114,6 +2123,13 @@ class Wpstream_Admin {
                     'wpstream_closed_captions_file'
                 );
 
+                // A submission that would leave the video without a complete source (a cloud type with no
+                // file, an external type with no URL) changes no source field: the video keeps what it has.
+                $keeps_source = 'wpstream_product_vod' === $post->post_type
+                    && ! Wpstream_Classic_Video_Creation::source_stays_complete( $post_id, $_POST, 'wpstream_free_video', 'wpstream_free_video_external' );
+                if ( $keeps_source ) {
+                    $allowed_keys = array( 'wpstream_closed_captions_file' );
+                }
 
                 // Fields that hold a URL: sanitize_text_field() would strip their
                 // percent-encoded characters (%20, %2F), so they keep URL sanitizing.
@@ -2131,7 +2147,7 @@ class Wpstream_Admin {
                     }
                 }
 
-				if ( 'wpstream_product_vod' === $post->post_type && isset( $_POST['wpstream_product_type'] ) ) {
+				if ( ! $keeps_source && 'wpstream_product_vod' === $post->post_type && isset( $_POST['wpstream_product_type'] ) ) {
 					$new_vod_type = intval( $_POST['wpstream_product_type'] );
 					if ( 3 === $new_vod_type ) {
 						$this->wpstream_retire_vod_recording_identity( $post_id );
@@ -2769,8 +2785,12 @@ class Wpstream_Admin {
 			// A Source Recording owns the cached DRM and hosted-player identity.
 			// Retire that identity before replacing the source so its old key index
 			// is still available to invalidate the lookup caches.
+			// A subscription that is not a live event is a video too, so its recording is checked before the write below.
+			$live_event_flag = isset( $_POST['_subscript_live_event'] ) && is_scalar( $_POST['_subscript_live_event'] )
+				? sanitize_text_field( wp_unslash( $_POST['_subscript_live_event'] ) )
+				: (string) get_post_meta( $post_id, '_subscript_live_event', true );
 			if (
-				has_term( 'video_on_demand', 'product_type', $post_id )
+				( has_term( 'video_on_demand', 'product_type', $post_id ) || ( has_term( 'subscription', 'product_type', $post_id ) && 'no' === $live_event_flag ) )
 				&& ! empty( $_POST['_movie_url'] )
 				&& is_scalar( $_POST['_movie_url'] )
 			) {

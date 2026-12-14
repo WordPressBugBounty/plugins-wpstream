@@ -131,6 +131,12 @@ class Wpstream_Live_Api_Connection  {
         // Test host wins over production when defined (same rule as before).
         $base_api_url = defined( 'WPSTREAM_TEST_API' ) ? WPSTREAM_TEST_API : WPSTREAM_API;
 
+        // Every call carries the plugin version this site runs. `+` keeps a
+        // caller's own plugin_version.
+        if ( is_array( $body ) ) {
+            $body = $body + array( 'plugin_version' => WPSTREAM_PLUGIN_VERSION );
+        }
+
         $args = array(
             'timeout' => $timeout,
             'body'    => $body,
@@ -678,6 +684,7 @@ class Wpstream_Live_Api_Connection  {
     /**
      * AJAX: save a single channel's per-event streaming options.
      *
+     * Only the options that were posted change; the others keep their stored value.
      * Sanitizes the posted option map, enforces the encrypt/low-latency/ABR
      * mutual-exclusion rules, stores it as `local_event_options` post meta, then
      * pushes the config to the API via channel/update.
@@ -704,13 +711,8 @@ class Wpstream_Live_Api_Connection  {
 			wp_send_json_error( array( 'success' => false, 'error' => 'invalid_channel' ), 400 );
 		}
 
-		$result = $this->channel_settings->apply(
-			array(
-				'type'       => 'save_customized',
-				'channel_id' => $channel_id,
-				'options'    => ( isset( $_POST['option'] ) && is_array( $_POST['option'] ) ) ? $_POST['option'] : array(),
-			)
-		);
+		// Only the posted settings change; the rest keep their stored value.
+		$result = $this->channel_settings->save_changes( $channel_id, ( isset( $_POST['option'] ) && is_array( $_POST['option'] ) ) ? $_POST['option'] : array() );
 
 		if ( empty( $result['success'] ) ) {
 			wp_send_json_error( array( 'success' => false, 'error' => $result['error'] ?? 'invalid_value' ), 400 );
@@ -790,7 +792,9 @@ class Wpstream_Live_Api_Connection  {
 		);
 
 		if ( empty( $result['success'] ) ) {
-			wp_send_json_error( array( 'success' => false, 'message' => __( 'Failed to update event', 'wpstream' ) ) );
+			// A plan refusal carries its own reason for the caller; other failures keep the generic text.
+			$message = ! empty( $result['refused'] ) ? (string) $result['error'] : __( 'Failed to update event', 'wpstream' );
+			wp_send_json_error( array( 'success' => false, 'message' => $message ) );
 		}
 
 		$this->send_channel_settings_baker_result( $result );
@@ -1380,10 +1384,10 @@ class Wpstream_Live_Api_Connection  {
         }else{
             // Failure => map known error codes to a friendly message.
             $default_error= 'Failed to turn channel ON. Please try again in a few minutes.';
-            $plumer_error = '';
+            $start_error = '';
             if( isset($event_data['error'])){
-                $plumer_error = is_scalar( $event_data['error'] ) ? (string) $event_data['error'] : 'unknown';
-                switch ($plumer_error) {
+                $start_error = is_scalar( $event_data['error'] ) ? (string) $event_data['error'] : 'unknown';
+                switch ($start_error) {
                     case 'NOT_ENOUGH_TRAFFIC':
                         // Quota exhausted: prompt an upgrade.
                         $default_error= 'You do not have enough Streaming Data to turn ON a live channel. Please upgrade your subscription for more resources.' ;
@@ -1404,7 +1408,7 @@ class Wpstream_Live_Api_Connection  {
              *                           'unknown' when it was not a scalar.
              * @param int    $user_id    User who asked to go live.
              */
-            do_action( 'wpstream_channel_start_failed', intval( $channel_id ), $plumer_error, intval( $userID ) );
+            do_action( 'wpstream_channel_start_failed', intval( $channel_id ), $start_error, intval( $userID ) );
             // The raw upstream response stays server-side: `error` is the
             // sentence shown to the customer, and `code` is Baker's error
             // word alone so the broadcaster can tell a channel that is still
@@ -1414,7 +1418,7 @@ class Wpstream_Live_Api_Connection  {
                 'connected'   => false,
                 'event_data'  => '',
                 'error'       => $default_error,
-                'code'        => $plumer_error,
+                'code'        => $start_error,
             );
         }
     }
@@ -2017,12 +2021,21 @@ class Wpstream_Live_Api_Connection  {
         }
 
         // API codes and HTTP statuses mean nothing to a customer, so every
-        // download surface shows one of these two sentences instead.
+        // download surface shows one of these sentences instead.
         if ( is_wp_error( $response ) || empty( $response['success'] ) ) {
+            // Only a "not enough data" answer gets its own sentence.
             $not_enough_data = ! is_wp_error( $response ) && 'NOT_ENOUGH_TRAFFIC' === ( $response['error'] ?? '' );
-            $message         = $not_enough_data
-                ? __( "You don't have enough data left to download this video. Your video is safe. Choose a plan or add more data at https://wpstream.net/pricing/", 'wpstream' )
-                : __( 'We could not prepare this download. Please try again in a few minutes.', 'wpstream' );
+            // Every other failure says to try again later.
+            $message         = __( 'We could not prepare this download. Please try again in a few minutes.', 'wpstream' );
+            if ( $not_enough_data ) {
+                // The cloud refuses a file larger than the data the account has left. Only a data
+                // plan can add data; an hours plan has none to buy, so it is not sent to buy any.
+                global $wpstream_plugin;
+                $quota   = $wpstream_plugin->main->quota_manager->get_live_quota_data( 'download_link' );
+                $message = is_array( $quota ) && ! empty( $quota['use_streaming_hours'] )
+                    ? __( 'This file cannot be previewed or downloaded right now because of your account\'s data allowance. Your video is safe. Please contact WpStream support if you need the file.', 'wpstream' )
+                    : __( "You don't have enough data left to download this video. Your video is safe. Choose a plan or add more data at https://wpstream.net/pricing/", 'wpstream' );
+            }
             wp_send_json( array( 'success' => false, 'error' => $message ) );
         }
 

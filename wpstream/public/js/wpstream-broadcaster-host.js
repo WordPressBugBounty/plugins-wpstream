@@ -39,6 +39,12 @@ document.addEventListener('DOMContentLoaded', () => {
  // The module booted before this listener existed, so adopt what it shows now.
  Object.entries(api.getStatistics()).forEach(([name, value]) => showStatistic(name, value));
  const histories = {viewers:[],bitrate:[]}, ranges = {viewers:300,bitrate:300};
+ /**
+  * Redraw one statistics chart from its stored history for the chosen time range,
+  * with value and time axis labels.
+  * @param {string} metric 'viewers' or 'bitrate'.
+  * @return {void}
+  */
  function drawChart(metric) {
   const svg = document.querySelector('[data-host-chart="'+metric+'"]'); if (!svg) return;
   const all = histories[metric].filter(point => Number.isFinite(Number(point.val)) && Number.isFinite(Number(point.time)));
@@ -49,10 +55,32 @@ document.addEventListener('DOMContentLoaded', () => {
   if (!values.length) return;
   const max = Math.max(1,...values.map(point=>Number(point.val)));
   const start = latest-ranges[metric]*unit;
+  // Bitrate arrives in bits per second and is shown in kbps.
+  const scale = metric==='bitrate' ? 1000 : 1, unitLabel = metric==='bitrate' ? cfg.unitBitrate : cfg.unitViewers;
+  /**
+   * Append one small grey axis label to the chart.
+   * @param {number} x      Horizontal position in SVG units.
+   * @param {number} y      Baseline position in SVG units.
+   * @param {string} anchor SVG text-anchor ('start' or 'end').
+   * @param {string} text   Label text.
+   */
+  const label = (x,y,anchor,text) => {
+   const node = document.createElementNS('http://www.w3.org/2000/svg','text');
+   node.setAttribute('x',x); node.setAttribute('y',y); node.setAttribute('text-anchor',anchor);
+   node.setAttribute('font-size','11'); node.setAttribute('fill','#6e6e77');
+   node.textContent = text; svg.append(node);
+  };
+  // The plot starts at x=60 so the value labels fit on its left.
+  // Y axis: peak value at the top, zero at the bottom.
+  label(54,18,'end',Math.round(max/scale)+' '+unitLabel); label(54,170,'end','0');
+  // X axis: start of the chosen range on the left, "now" on the right.
+  label(60,178,'start',cfg['chartStart'+ranges[metric]]); label(590,178,'end',cfg.chartNow);
+  // Map each reading to the plot area: time across x=60..590, value up from y=170.
   const line = document.createElementNS('http://www.w3.org/2000/svg','polyline');
-  line.setAttribute('points',values.map(point=>[10+580*(Number(point.time)-start)/(ranges[metric]*unit),170-160*Number(point.val)/max].join(',')).join(' '));
+  line.setAttribute('points',values.map(point=>[60+530*(Number(point.time)-start)/(ranges[metric]*unit),170-160*Number(point.val)/max].join(',')).join(' '));
   line.setAttribute('fill','none'); line.setAttribute('stroke','currentColor'); line.setAttribute('stroke-width','2'); svg.append(line);
-  svg.setAttribute('aria-label',metric+'; '+values.length+' readings; peak '+(metric==='bitrate'?(max/1000).toFixed(0)+' kbps':max));
+  // Screen readers get the reading count and the peak with its unit.
+  svg.setAttribute('aria-label',metric+'; '+values.length+' readings; peak '+Math.round(max/scale)+' '+unitLabel);
  }
  document.addEventListener('wpstream-portal-bc:history', event => {
   for (const metric of ['viewers','bitrate']) { histories[metric] = Array.isArray(event.detail?.[metric]) ? event.detail[metric] : []; drawChart(metric); }
@@ -70,10 +98,17 @@ document.addEventListener('DOMContentLoaded', () => {
  });
  const form = document.getElementById('wpstream-broadcast-settings');
  let disposed = false;
+ // Set when a stop attempt from this tab ended in an error, so a later poll can settle it.
+ let stopFailed = false;
  document.querySelectorAll('[data-workspace-tab]').forEach(tab => tab.addEventListener('click', () => {
   document.querySelectorAll('[data-workspace-tab]').forEach(item => item.setAttribute('aria-pressed', String(item === tab)));
   document.querySelectorAll('[data-workspace-panel]').forEach(panel => { panel.hidden = panel.dataset.workspacePanel !== tab.dataset.workspaceTab; });
  }));
+ /**
+  * Poll the channel status every 5 seconds and update the Stop control and the settings form:
+  * the form is editable only while the channel is stopped and the plan has allowance left.
+  * @return {Promise<void>}
+  */
  async function refreshSettings() {
   try {
    const status = await api.getChannelStatus(cfg.channelId, cfg.domain);
@@ -81,21 +116,32 @@ document.addEventListener('DOMContentLoaded', () => {
    if (status.success) api.updateMeter(cfg.channelId, status);
    // There is nothing to stop once the channel has stopped, or when its status cannot be read.
    stopControls.hidden = !status.success || status.status === 'stopped';
-   form.querySelector('fieldset').disabled = !status.success || status.status !== 'stopped';
+   // The channel stopped after the stop attempt looked failed: show the real outcome.
+   if (stopFailed && status.success && status.status === 'stopped') { stopFailed = false; api.onChannelChange(cfg.channelId, status); message.textContent = cfg.stopped; }
+   // The server's quota decision rides on every status read: locked when hours are used up, unlocked after a refill.
+   // When the read failed, keep the reason already on the form (the one the server printed with the page).
+   const quotaReason = status.success && status.quota_locked ? status.quota_locked.settings : form.querySelector('[data-settings-status]').dataset.reason;
+   form.querySelector('[data-settings-status]').dataset.reason = quotaReason;
+   form.querySelector('fieldset').disabled = !status.success || status.status !== 'stopped' || quotaReason !== '';
    // A failed read says nothing about whether the channel runs, so only a running channel asks to be stopped.
-   form.querySelector('[data-settings-status]').textContent = !status.success ? cfg.statusUnavailable : status.status === 'stopped' ? '' : cfg.settingsLocked;
+   form.querySelector('[data-settings-status]').textContent = !status.success ? cfg.statusUnavailable : status.status === 'stopped' ? quotaReason : cfg.settingsLocked;
   } catch (_) { form.querySelector('fieldset').disabled = true; stopControls.hidden = true; form.querySelector('[data-settings-status]').textContent = cfg.statusUnavailable; }
   if (!disposed) setTimeout(refreshSettings, 5000);
  }
  form.addEventListener('submit', async event => {
   event.preventDefault();
   const data = new URLSearchParams({action:'wpstream_broadcaster_settings', nonce:cfg.nonce,channel_id:cfg.channelId,domain:cfg.domain});
-  form.querySelectorAll('input[type=checkbox]').forEach(input => data.set('options[' + input.name + ']', input.checked ? '1' : '0'));
+  // Only the settings changed in this tab are sent, so a stale form cannot overwrite a setting changed elsewhere.
+  const changed = [...form.querySelectorAll('input[type=checkbox]')].filter(input => input.checked !== input.defaultChecked);
+  // Nothing changed: report saved without a request.
+  if (!changed.length) { form.querySelector('[data-settings-status]').textContent = cfg.saved; return; }
+  changed.forEach(input => data.set('options[' + input.name + ']', input.checked ? '1' : '0'));
   form.querySelector('fieldset').disabled = true;
   try {
    const result = await fetch(cfg.ajaxUrl,{method:'POST',credentials:'same-origin',body:data}).then(r => r.json());
    if (!result.success) throw new Error(result.error || cfg.error);
-   form.querySelectorAll('input[type=checkbox]').forEach(input => {input.checked = Boolean(Number(result.options[input.name]));});
+   // Show what the server stored and make it the new baseline for the next change check.
+   form.querySelectorAll('input[type=checkbox]').forEach(input => {input.checked = input.defaultChecked = Boolean(Number(result.options[input.name]));});
    form.querySelector('[data-settings-status]').textContent = cfg.saved;
   } catch (error) {form.querySelector('[data-settings-status]').textContent = error.message;}
  });
@@ -107,14 +153,18 @@ document.addEventListener('DOMContentLoaded', () => {
   try {
    await api.stop();
    const result = await fetch(cfg.ajaxUrl, {method:'POST', credentials:'same-origin', body:new URLSearchParams({action:'wpstream_broadcaster_stop',nonce:cfg.nonce,channel_id:cfg.channelId,domain:cfg.domain})}).then(r => r.json());
-   if (!result.connected) throw new Error(result.error || cfg.error);
-   for (let attempt = 0; attempt < 40; attempt++) {
+   // The status read decides the outcome. An accepted stop is polled until the channel reports stopped;
+   // a refused one (for example "already turned off") gets a single read, and only fails if the channel still runs.
+   for (let attempt = 0; attempt < (result.connected ? 40 : 1); attempt++) {
+    if (attempt) await new Promise(resolve => setTimeout(resolve, 3000));
     const status = await api.getChannelStatus(cfg.channelId, cfg.domain);
     if (status.success && status.status === 'stopped') { api.onChannelChange(cfg.channelId, status); message.textContent = cfg.stopped; return; }
-    await new Promise(resolve => setTimeout(resolve, 3000));
    }
-   throw new Error(cfg.error);
-  } catch (error) { message.textContent = error.message || cfg.error; }
+   // Still running: an accepted stop timed out (generic error); a refused stop shows the server's reason.
+   throw new Error(result.connected ? cfg.error : (result.error || cfg.error));
+  } catch (error) {
+   // Remember the failure so the status poll can correct the message if the channel stops later.
+   stopFailed = true; message.textContent = error.message || cfg.error; }
   finally { button.disabled = false; }
  });
  document.addEventListener('wpstream-portal-bc:channel-create', () => { if (cfg.createUrl) window.top.location.href = cfg.createUrl; });

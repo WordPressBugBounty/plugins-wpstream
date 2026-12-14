@@ -74,6 +74,12 @@ class Wpstream_Seo {
 			$this->render_open_graph( $post );
 		}
 
+		// A password-locked post gets no structured data: it would describe a
+		// video the visitor cannot see yet and carry its body text.
+		if ( post_password_required( $post ) ) {
+			return;
+		}
+
 		// Structured data is always ours: no general-purpose SEO plugin knows
 		// how to describe a WpStream channel or VOD as a video object.
 		$this->render_schema( $post );
@@ -296,6 +302,11 @@ class Wpstream_Seo {
 	 * @return string Tag-free, trimmed description text.
 	 */
 	private function description( $post ) {
+		// A password-locked post's body is private until the password is entered.
+		if ( post_password_required( $post ) ) {
+			return '';
+		}
+
 		// Strip markup first, then shorten to a share-sized summary.
 		return wp_trim_words( wp_strip_all_tags( $post->post_content ), self::DESCRIPTION_WORDS );
 	}

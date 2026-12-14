@@ -233,12 +233,10 @@
     width: 100%;
     position: relative;
     margin-bottom: 15px;
-    float: left;
 }
 
 .wpstream_player_wrapper.wpstream_player_shortcode.no_buy{
     height: auto;
-    float: left;
 }
 
 .wpstream_player_wrapper.wpstream_player_shortcode.no_buy .wpstream_player_container{
@@ -502,6 +500,8 @@ body:not(.wp-theme-hello-wpstream) .wpstream_video_on_demand_actions_wrapper {
 
 .wpstream_pagination li{
     display: inline-block;
+    /* Space between page numbers so they do not touch. */
+    margin: 0 4px;
 }
 
 
@@ -538,6 +538,13 @@ body:not(.wp-theme-hello-wpstream) .wpstream_video_on_demand_actions_wrapper {
     object-position: center;
     object-fit: cover;
     background-color: var(--wpstream-brand-surface);
+}
+
+/* The default logo is a square: keep it whole instead of cropping it to the 255px card height. */
+.wpstream_product_unit .product_image.product_image_default{
+    height: auto;
+    aspect-ratio: 1 / 1;
+    object-fit: contain;
 }
 
 .wpstream_product_unit .product_title{

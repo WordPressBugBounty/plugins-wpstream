@@ -35,14 +35,21 @@ if ( ! defined( 'WPSTREAM_PLUGIN_BC_NONCE' ) ) {
     define( 'WPSTREAM_PLUGIN_BC_NONCE', 'wpstream_start_event_nonce' );
 }
 
-/** Render the same channel recording control in each source/lifecycle panel. */
+/**
+ * Render the same channel recording control in each source/lifecycle panel.
+ *
+ * @param bool|int $record Whether recording is currently on for the channel.
+ * @return void Echoes the recording switch markup.
+ */
 function wpstream_plugin_render_bc_recording( $record ) {
+    // When the plan has no allowance left an Off switch is printed locked, with the reason beside it; an On switch stays usable so it can be turned off.
+    $refusal = $record ? '' : wpstream_broadcaster_quota_refusal( 'recording' );
     ?>
-    <label class="wpstream_portal_bc_recording" data-wpstream-portal-bc-recording>
+    <label class="wpstream_portal_bc_recording" data-wpstream-portal-bc-recording<?php echo '' !== $refusal ? ' data-quota-locked' : ''; ?>>
         <strong data-wpstream-portal-bc-recording-title><?php echo esc_html( $record ? __( 'Recording on', WPSTREAM_PLUGIN_BC_TEXTDOMAIN ) : __( 'Recording off', WPSTREAM_PLUGIN_BC_TEXTDOMAIN ) ); ?></strong>
-        <span data-wpstream-portal-bc-recording-help><?php echo esc_html( $record ? __( 'Saved to All Videos when you end.', WPSTREAM_PLUGIN_BC_TEXTDOMAIN ) : __( 'This broadcast won’t be saved.', WPSTREAM_PLUGIN_BC_TEXTDOMAIN ) ); ?></span>
+        <span data-wpstream-portal-bc-recording-help><?php echo esc_html( $record ? __( 'Saved to Unused media files when you end.', WPSTREAM_PLUGIN_BC_TEXTDOMAIN ) : __( 'This broadcast won’t be saved.', WPSTREAM_PLUGIN_BC_TEXTDOMAIN ) ); ?></span>
         <input type="checkbox" role="switch" data-wpstream-portal-bc-recording-toggle aria-label="<?php echo esc_attr( $record ? __( 'Recording on', WPSTREAM_PLUGIN_BC_TEXTDOMAIN ) : __( 'Recording off', WPSTREAM_PLUGIN_BC_TEXTDOMAIN ) ); ?>" <?php checked( $record ); ?> disabled>
-        <span data-wpstream-portal-bc-recording-error role="status"></span>
+        <span data-wpstream-portal-bc-recording-error data-reason="<?php echo esc_attr( $refusal ); ?>" role="status"><?php echo esc_html( $refusal ); ?></span>
     </label>
     <?php
 }
@@ -55,8 +62,8 @@ function wpstream_plugin_render_bc_recording( $record ) {
  * source of that markup so the two panels can never drift apart. The output
  * is byte-for-byte identical to the previously-inlined grid: same
  * .wpstream_portal_bc_stats wrapper, the four .wpstream_portal_bc_stat rows,
- * the icon SVG path data, the .wpstream_portal_mono classes on the Duration
- * and Bitrate value cells, the health-dot span, and the
+ * the icon SVG path data, one shared font for all four value cells (digits
+ * stay the same width through CSS, not a per-cell font), the health-dot span, and the
  * data-wpstream-portal-bc-stat hooks ("viewers" / "duration" / "bitrate" /
  * "health") that broadcaster.js writes live values into. When the channel
  * has no QoS data, all four cells render the translated NA label.
@@ -92,7 +99,7 @@ function wpstream_plugin_render_bc_stats_grid() {
                             <span><?php esc_html_e( 'Duration', WPSTREAM_PLUGIN_BC_TEXTDOMAIN ); ?></span>
                         </div>
                         <?php /* NA until a meter is in use; the QoS start time then drives the duration ticker. */ ?>
-                        <div class="wpstream_portal_bc_stat_v wpstream_portal_mono" data-wpstream-portal-bc-stat="duration"><?php esc_html_e( 'NA', WPSTREAM_PLUGIN_BC_TEXTDOMAIN ); ?></div>
+                        <div class="wpstream_portal_bc_stat_v" data-wpstream-portal-bc-stat="duration"><?php esc_html_e( 'NA', WPSTREAM_PLUGIN_BC_TEXTDOMAIN ); ?></div>
                     </div>
 
                     <?php /* Stat — Bitrate */ ?>
@@ -105,7 +112,7 @@ function wpstream_plugin_render_bc_stats_grid() {
                             <span><?php esc_html_e( 'Bitrate', WPSTREAM_PLUGIN_BC_TEXTDOMAIN ); ?></span>
                         </div>
                         <?php /* NA until a meter is in use; a reported zero bitrate is still a real sample. */ ?>
-                        <div class="wpstream_portal_bc_stat_v wpstream_portal_mono" data-wpstream-portal-bc-stat="bitrate"><?php esc_html_e( 'NA', WPSTREAM_PLUGIN_BC_TEXTDOMAIN ); ?></div>
+                        <div class="wpstream_portal_bc_stat_v" data-wpstream-portal-bc-stat="bitrate"><?php esc_html_e( 'NA', WPSTREAM_PLUGIN_BC_TEXTDOMAIN ); ?></div>
                     </div>
 
                     <?php /* Stat — Health */ ?>
@@ -149,13 +156,20 @@ function wpstream_plugin_render_bc_stats_grid() {
  * @param string $val_data_attr Optional bare data-attribute name to add on
  *                              the value span (e.g. 'data-wpstream-portal-encoder-uri').
  *                              Empty string adds nothing. Default ''.
+ * @param string $field_label   Name of the value being copied (e.g. 'RTMP URL'); the
+ *                              button's accessible name becomes "Copy <name>" so two
+ *                              Copy buttons are never announced alike. Default ''.
  * @return void Echoes the share-row HTML directly.
  */
-function wpstream_plugin_render_bc_share_row( $display_value, $copy_value, $val_data_attr = '' ) {
+function wpstream_plugin_render_bc_share_row( $display_value, $copy_value, $val_data_attr = '', $field_label = '' ) {
+    // Step 1 — name the button after the value it copies; no label keeps the visible "Copy".
+    $copy_aria = ( '' !== $field_label )
+        ? ' aria-label="' . esc_attr( sprintf( __( 'Copy %s', WPSTREAM_PLUGIN_BC_TEXTDOMAIN ), $field_label ) ) . '"'
+        : '';
     ?>
                     <div class="wpstream-bc-share-compact wpstream_portal_share_row">
                         <span class="wpstream_portal_share_row_val wpstream-bc-share-value"<?php echo ( '' !== $val_data_attr ) ? ' ' . $val_data_attr : ''; ?>><?php echo esc_html( $display_value ); ?></span>
-                        <button class="wpstream_portal_copy_btn" data-wpstream-portal-copy="" data-wpstream-portal-copy-value="<?php echo esc_attr( $copy_value ); ?>">
+                        <button class="wpstream_portal_copy_btn" data-wpstream-portal-copy="" data-wpstream-portal-copy-value="<?php echo esc_attr( $copy_value ); ?>"<?php echo $copy_aria; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- Escaped when built. ?>>
                             <?php /* I.Copy size=12 */ ?>
                             <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M16 1H4a2 2 0 0 0-2 2v12h2V3h12V1Zm3 4H8a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h11a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2Zm0 16H8V7h11v14Z"/></svg>
                             <?php esc_html_e( 'Copy', WPSTREAM_PLUGIN_BC_TEXTDOMAIN ); ?>
@@ -408,11 +422,11 @@ function wpstream_plugin_broadcaster_prepare( array $args ) {
     $is_channel_live = isset( $channel_info_row['status'] )   ? (string) $channel_info_row['status']   : '';
     $whip_url        = isset( $channel_info_row['whipUrl'] )  ? (string) $channel_info_row['whipUrl']  : '';
 
-    // qos_url_data — baker's chandler meter socket URL
-    // (wss://chandler.wpstream.live/meter/<eventId>/<key>). Drives the live
+    // qos_url_data — the QoS meter socket URL returned by the API.
+    // Drives the live
     // Viewers + Health stats in the LIVE side panel. broadcaster.js opens
     // this socket on go-live, sends {"req":"getQos"} and reads bwHistory from
-    // the reply. Empty on the local-DB stub path (no real chandler locally) —
+    // the reply. Empty on the local-DB stub path (no meter socket locally) —
     // the JS guards on an empty URL and simply skips the QoS stats.
     $qos_url_data    = isset( $channel_info_row['qos_url_data'] ) ? (string) $channel_info_row['qos_url_data'] : '';
 
@@ -434,7 +448,7 @@ function wpstream_plugin_broadcaster_prepare( array $args ) {
         }
     }
     // embedUrl — populated by wpstream_portal_channel_info() which now
-    // passes embed=true to baker (see api/channel_event_db_functions.php:328).
+    // passes embed=true to baker.
     // On prod this gives the JS a ready-to-use iframe URL for the
     // External-encoder preview surface. On dev/local where baker may stub
     // it out, $embed_url stays empty → the iframe stays hidden, no harm.
@@ -612,12 +626,16 @@ function wpstream_plugin_broadcaster_enqueue( array $vm ) {
             'record'                => $vm['record'],
             'actions'                 => $vm['actions'],
             'broadcast_connection_failed' => __( 'Could not connect to the streaming server. The broadcast did not start. Please try again.', WPSTREAM_PLUGIN_BC_TEXTDOMAIN ),
+            // Shown when a picked channel's status cannot be loaded.
+            'channel_load_failed'   => __( 'Could not load this channel. Pick it again to retry.', WPSTREAM_PLUGIN_BC_TEXTDOMAIN ),
             'recording_strings'     => array(
                 'on'      => __( 'Recording on', WPSTREAM_PLUGIN_BC_TEXTDOMAIN ),
                 'off'     => __( 'Recording off', WPSTREAM_PLUGIN_BC_TEXTDOMAIN ),
-                'saved'   => __( 'Saved to All Videos when you end.', WPSTREAM_PLUGIN_BC_TEXTDOMAIN ),
+                'saved'   => __( 'Saved to Unused media files when you end.', WPSTREAM_PLUGIN_BC_TEXTDOMAIN ),
                 'unsaved' => __( 'This broadcast won’t be saved.', WPSTREAM_PLUGIN_BC_TEXTDOMAIN ),
-                'failed'  => __( 'Could not save recording. Try again while the channel is stopped.', WPSTREAM_PLUGIN_BC_TEXTDOMAIN ),
+                // Shown beside the switch while it is locked, so the lock has a reason and a way out.
+                'locked'  => __( 'Recording can only be changed while the channel is stopped.', WPSTREAM_PLUGIN_BC_TEXTDOMAIN ),
+                'failed'  => __( 'Could not save recording. Please try again.', WPSTREAM_PLUGIN_BC_TEXTDOMAIN ),
             ),
             // Phase 1 page-load values — set by the server-side
             // wpstream_portal_channel_info() call in prepare(). broadcaster.js
@@ -840,7 +858,7 @@ function wpstream_plugin_render_broadcaster( array $args ) {
                         <div class="wpstream_portal_bc_offair_label"><?php esc_html_e( 'Off Air', WPSTREAM_PLUGIN_BC_TEXTDOMAIN ); ?></div>
                         <?php /* Static placeholder copy — must stay visible in off-air state. Do NOT add id="messageContainer" here; the JS wipes the container's innerHTML on init via resetMessages(), so this text would disappear on page load. The real #messageContainer is a separate overlay below. */ ?>
                         <button type="button" class="wpstream_portal_btn wpstream_portal_btn_lg wpstream_portal_btn_start_broadcast" data-wpstream-portal-bc-show-preview hidden><?php esc_html_e( 'Show preview', WPSTREAM_PLUGIN_BC_TEXTDOMAIN ); ?></button>
-                        <div class="wpstream_portal_bc_offair_sub"><?php esc_html_e( 'Camera ready · click Start Broadcast to go live', WPSTREAM_PLUGIN_BC_TEXTDOMAIN ); ?></div>
+                        <div class="wpstream_portal_bc_offair_sub" hidden><?php esc_html_e( 'Camera ready · click Start Broadcast to go live', WPSTREAM_PLUGIN_BC_TEXTDOMAIN ); ?></div>
                         <div class="wpstream_portal_bc_offair_meta">
                             <?php /* id="statusText" — broadcaster.js writes connection-state text here ("Connected - Broadcasting Live", "Connecting...", "Reconnecting", "Not Broadcasting") via textContent. Wrapped in its own span so the sibling .wpstream_portal_bc_offair_dot isn't wiped. */ ?>
                             <span><span id="statusIndicator" class="wpstream_portal_bc_offair_dot"></span> <span id="statusText"><?php esc_html_e( 'No signal', WPSTREAM_PLUGIN_BC_TEXTDOMAIN ); ?></span></span>
@@ -970,7 +988,7 @@ function wpstream_plugin_render_broadcaster( array $args ) {
 
                 <?php wpstream_plugin_render_bc_recording( $vm['record'] ); ?>
 
-                <?php /* Live stats grid — 4 rows: Viewers, Duration, Bitrate, Health. All four are wired live by broadcaster.js: Duration/Bitrate from timers + WebRTC getStats, Viewers/Health from the chandler QoS meter socket. The text below is placeholder only. Markup factored into wpstream_plugin_render_bc_stats_grid() — shared verbatim with the External panel grid below. */ ?>
+                <?php /* Live stats grid — 4 rows: Viewers, Duration, Bitrate, Health. All four are wired live by broadcaster.js: Duration/Bitrate from timers + WebRTC getStats, Viewers/Health from the QoS meter socket. The text below is placeholder only. Markup factored into wpstream_plugin_render_bc_stats_grid() — shared verbatim with the External panel grid below. */ ?>
                 <?php wpstream_plugin_render_bc_stats_grid(); ?>
 
             </div>
@@ -1026,7 +1044,7 @@ function wpstream_plugin_render_broadcaster( array $args ) {
                        refresh the value + copy payload live. */ ?>
                 <div class="wpstream_portal_bc_field" data-wpstream-portal-bc-rtmp>
                     <label><?php esc_html_e( 'RTMP URL', WPSTREAM_PLUGIN_BC_TEXTDOMAIN ); ?></label>
-                    <?php wpstream_plugin_render_bc_share_row( $rtmp_display, $obs_uri ); ?>
+                    <?php wpstream_plugin_render_bc_share_row( $rtmp_display, $obs_uri, '', __( 'RTMP URL', WPSTREAM_PLUGIN_BC_TEXTDOMAIN ) ); ?>
                 </div>
 
                 <?php /* Stream key — read-only + copy. Treated as
@@ -1037,7 +1055,7 @@ function wpstream_plugin_render_broadcaster( array $args ) {
                        dashboard-2026.js can refresh the value live. */ ?>
                 <div class="wpstream_portal_bc_field" data-wpstream-portal-bc-streamkey>
                     <label><?php esc_html_e( 'Stream key', WPSTREAM_PLUGIN_BC_TEXTDOMAIN ); ?></label>
-                    <?php wpstream_plugin_render_bc_share_row( $key_display, $obs_stream ); ?>
+                    <?php wpstream_plugin_render_bc_share_row( $key_display, $obs_stream, '', __( 'stream key', WPSTREAM_PLUGIN_BC_TEXTDOMAIN ) ); ?>
                 </div>
 
                 <?php /* Full encoder setup — opens the per-encoder
@@ -1300,7 +1318,8 @@ function wpstream_plugin_render_broadcaster( array $args ) {
                                         <?php wpstream_plugin_render_bc_share_row(
                                             $larix_rtmp_initial !== '' ? $larix_rtmp_initial : esc_html__( 'No channel selected', WPSTREAM_PLUGIN_BC_TEXTDOMAIN ),
                                             $larix_rtmp_initial,
-                                            'data-wpstream-portal-larix-rtmp'
+                                            'data-wpstream-portal-larix-rtmp',
+                                            $encoder['uri_label']
                                         ); ?>
                                     </div>
 
@@ -1333,7 +1352,8 @@ function wpstream_plugin_render_broadcaster( array $args ) {
                                         <?php wpstream_plugin_render_bc_share_row(
                                             $obs_uri !== '' ? $obs_uri : esc_html__( 'No channel selected', WPSTREAM_PLUGIN_BC_TEXTDOMAIN ),
                                             $obs_uri,
-                                            'data-wpstream-portal-encoder-uri'
+                                            'data-wpstream-portal-encoder-uri',
+                                            $encoder['uri_label']
                                         ); ?>
                                     </div>
 
@@ -1342,7 +1362,8 @@ function wpstream_plugin_render_broadcaster( array $args ) {
                                         <?php wpstream_plugin_render_bc_share_row(
                                             $obs_stream !== '' ? $obs_stream : esc_html__( 'No channel selected', WPSTREAM_PLUGIN_BC_TEXTDOMAIN ),
                                             $obs_stream,
-                                            'data-wpstream-portal-encoder-key'
+                                            'data-wpstream-portal-encoder-key',
+                                            $encoder['key_label']
                                         ); ?>
                                     </div>
 

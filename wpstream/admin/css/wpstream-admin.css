@@ -951,6 +951,12 @@ input[type="checkbox"]:disabled + .wpstream_slider.round {
     margin-left: 20px;
     padding: 15px;
 }
+/* The allowance is back: the same box turns from a warning into a plain notice with its reload button. */
+.wpstream_upload_alert.is-refilled{
+    color: inherit;
+    background-color: var(--wpstream-brand-raised, #fff);
+    border: 1px solid var(--wpstream-brand-border, #dcdcde);
+}
 
 
 .wpstream_video_wrapper{

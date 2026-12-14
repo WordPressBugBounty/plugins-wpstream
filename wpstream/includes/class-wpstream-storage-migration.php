@@ -117,8 +117,9 @@ final class Wpstream_Storage_Migration {
 					continue;
 				}
 
-				$new_option_name = '_transient_' . $new_transient;
-				if ( $missing === get_option( $new_option_name, $missing ) ) {
+				// Ask the store transients really live in (the object cache when one
+				// is persistent): a newer value there wins, a stale database row does not.
+				if ( false === get_transient( $new_transient ) ) {
 					$timeout = (int) get_option( '_transient_timeout_' . $legacy_transient, 0 );
 					$expiration = $timeout > 0 ? $timeout - time() : 0;
 
@@ -130,7 +131,10 @@ final class Wpstream_Storage_Migration {
 					}
 				}
 
-				delete_transient( $legacy_transient );
+				// Delete the old rows themselves: with a persistent object cache,
+				// delete_transient() only clears the cache and leaves them behind.
+				delete_option( $legacy_option_name );
+				delete_option( '_transient_timeout_' . $legacy_transient );
 				$legacy_still_present = new stdClass();
 				if ( $legacy_still_present !== get_option( $legacy_option_name, $legacy_still_present ) ) {
 					$success = false;

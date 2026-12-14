@@ -51,6 +51,7 @@ final class Wpstream_Autoloader {
 		'wpstream_admin'                 => 'admin/class-wpstream-admin.php',
 		'wpstream_onboarding'            => 'admin/class-wpstream-onboarding.php',
 		'wpstream_content_library'       => 'admin/class-wpstream-content-library.php',
+		'wpstream_classic_video_creation' => 'admin/class-wpstream-classic-video-creation.php',
 		'wpstream_media_thumbs'          => 'includes/class-wpstream-media-thumbs.php',
 		'wpstream_video_source_panel'    => 'admin/class-wpstream-video-source-panel.php',
 		'wpstream_permalink_redirects'   => 'includes/class-wpstream-permalink-redirects.php',

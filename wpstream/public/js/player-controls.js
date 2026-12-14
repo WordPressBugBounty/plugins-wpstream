@@ -103,9 +103,9 @@
 	 * @return {HTMLIFrameElement|null} The best-matching VOD iframe, or null.
 	 */
 	function findVodIframe(relatedNode) {
-		// First the player inside the related node's own section: every player
-		// shares the id "playerFrame", so with several players on a page only
-		// the nearby search finds the one a clicked control belongs to.
+		// First the player inside the related node's own section: several
+		// players can share a page, so only the nearby search finds the one a
+		// clicked control belongs to.
 		if (relatedNode && relatedNode.closest) {
 			const section = relatedNode.closest(
 				".wpstream_featured_banner_vod, .wpstream-featured-player-wrapper, .woocommerce, .single-product, #page"
@@ -120,9 +120,9 @@
 				}
 			}
 		}
-		// Otherwise the page's player by id, then the first VOD iframe anywhere.
+		// Otherwise the page's first content player, then the first VOD iframe anywhere.
 		return (
-			document.getElementById("playerFrame") ||
+			document.querySelector('iframe[data-wpstream-frame-role="content"]') ||
 			document.querySelector("iframe.wpstream_video_on_demand_iframe")
 		);
 	}

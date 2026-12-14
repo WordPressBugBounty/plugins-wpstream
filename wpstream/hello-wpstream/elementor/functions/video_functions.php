@@ -78,7 +78,7 @@ if ( ! function_exists( 'wpstream_featured_video_slider' ) ) :
 			// Determine CSS based on calculated values
 			// If any inner radius went negative, draw a box-shadow "border" instead of
 			// a real rounded border; otherwise apply the adjusted inner border-radius.
-			$style = array_filter($calculated, fn($value) => $value < 0)
+			$style = min( $calculated ) < 0
 				? "box-shadow: 0px 0px 0px {$max_border_width}px {$item_border_color};"
 				: "border-radius: {$calculated['top']}{$item_border_width['unit']} {$calculated['right']}{$item_border_width['unit']} {$calculated['bottom']}{$item_border_width['unit']} {$calculated['left']}{$item_border_width['unit']} !important;";
 

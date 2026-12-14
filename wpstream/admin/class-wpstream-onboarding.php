@@ -101,7 +101,7 @@ class Wpstream_Onboarding {
 				<form method="post" action="<?php echo esc_url( admin_url( 'admin-post.php' ) ); ?>" class="wpstream-live-entry-form"><?php wp_nonce_field( 'wpstream_open_live' ); ?><input type="hidden" name="action" value="wpstream_open_live"><button type="submit" class="intent" id="choose-live" aria-pressed="false" <?php echo $card_lock; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- Escaped when built. ?>>
 					<span class="intent-icon" aria-hidden="true"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="2.5" fill="currentColor"/><path d="M7.8 16.2a6 6 0 0 1 0-8.4M16.2 7.8a6 6 0 0 1 0 8.4M4.9 19.1a10 10 0 0 1 0-14.2M19.1 4.9a10 10 0 0 1 0 14.2"/></svg></span>
 					<span class="intent-title"><?php esc_html_e( 'Live streaming', 'wpstream' ); ?></span>
-					<span class="intent-description"><?php esc_html_e( 'Broadcast from your camera or streaming software.', 'wpstream' ); ?></span>
+					<span class="intent-description"><?php esc_html_e( 'Broadcast from your camera or streaming software. With no channel yet, this publishes a public channel page called “My first channel”.', 'wpstream' ); ?></span>
 					<span class="intent-action"><?php esc_html_e( 'Set up a live channel', 'wpstream' ); ?> <span aria-hidden="true">&rarr;</span></span>
 				</button></form>
 				<button type="button" class="intent" id="choose-video" aria-pressed="false" <?php echo $card_lock; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- Escaped when built. ?>>
@@ -318,9 +318,33 @@ class Wpstream_Onboarding {
 		}
 	}
 
+	/**
+	 * Stop a sign-in or create-account request when wp-config.php owns the
+	 * credentials: the API keeps using those, so a posted or newly created
+	 * account would be saved and announced without ever being used.
+	 *
+	 * @param string $key Reply key the calling form reads its message from.
+	 * @return void Answers with the reason and dies when the credentials are in wp-config.php.
+	 */
+	private function refuse_when_credentials_in_config( $key ) {
+		if ( ! current_user_can( 'administrator' ) || ! wpstream_api_credentials_from_constants() ) {
+			return;
+		}
+		$this->discard_output();
+		echo json_encode(
+			array(
+				'success' => false,
+				$key      => esc_html__( 'Your WpStream credentials are defined in wp-config.php. Update them there to change the connected account.', 'wpstream' ),
+			)
+		);
+		die();
+	}
+
 	/** Log in to WpStream during onboarding. */
 	private function handle_login() {
 		check_ajax_referer( 'wpstream_onboarding_nonce', 'security' );
+
+		$this->refuse_when_credentials_in_config( 'error' );
 
 		if ( current_user_can( 'administrator' ) ) {
 			// WordPress slashes every $_POST value. Unslash first, or a username or password
@@ -335,7 +359,12 @@ class Wpstream_Onboarding {
 
 			// A refused sign-in must not replace the account already saved.
 			$connected = $this->main->wpstream_live_connection->keep_signin_if_accepted( $previous_username, $previous_password );
-			$this->main->wpstream_live_connection->wpstream_get_videos();
+			// The outcome of this sign-in attempt, read before any other API call can replace it.
+			$failed = (string) get_option( 'wpstream_curl_failed' );
+			if ( $connected ) {
+				// Warm the new account's video list; a refused sign-in makes no further call.
+				$this->main->wpstream_live_connection->wpstream_get_videos();
+			}
 			$this->discard_output();
 
 			if ( $connected ) {
@@ -351,8 +380,10 @@ class Wpstream_Onboarding {
 				do_action( 'wpstream_account_connected', $username );
 				echo json_encode( array( 'success' => true ) );
 			} else {
-				$text = get_option( 'wpstream_curl_failed' )
-					? 'Login failed with critical error: ' . get_option( 'wpstream_curl_failed' )
+				// The service refuses bad credentials with HTTP 400/401: that is a
+				// wrong username or password, not a critical error.
+				$text   = $failed && '0' !== $failed && ! in_array( $failed, array( '400', '401' ), true )
+					? 'Login failed with critical error: ' . $failed
 					: 'Wrong username or password!';
 				echo json_encode(
 					array(
@@ -391,6 +422,7 @@ class Wpstream_Onboarding {
 	/** Register a new WpStream account during onboarding. */
 	private function handle_register() {
 		check_ajax_referer( 'wpstream_onboarding_nonce', 'security' );
+		$this->refuse_when_credentials_in_config( 'message' );
 		if ( current_user_can( 'administrator' ) ) {
 			// The browser checks this too, but only the server can make it a requirement.
 			if ( empty( $_POST['wpstream_register_privacy'] ) ) {

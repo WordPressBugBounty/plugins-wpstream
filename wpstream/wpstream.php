@@ -3,7 +3,7 @@
  * Plugin Name:       WpStream - Live Streaming, Video on Demand, Pay Per View
  * Plugin URI:        http://wpstream.net
  * Description:       WpStream is a platform that allows you to live stream, create Video-on-Demand, and offer Pay-Per-View videos. We provide an affordable and user-friendly way for businesses, non-profits, and public institutions to broadcast their content and monetize their work. 
- * Version:           4.15.1
+ * Version:           4.15.2
  * Author:            wpstream
  * Author URI:        http://wpstream.net
  * Text Domain:       wpstream
@@ -34,7 +34,7 @@ if ( ! defined( 'WPINC' ) ) {
 	die;
 }
 // Current plugin version (kept in sync with the header "Version" field above).
-define('WPSTREAM_PLUGIN_VERSION', '4.15.1');
+define('WPSTREAM_PLUGIN_VERSION', '4.15.2');
 // Base host for WpStream account/club links.
 define('WPSTREAM_CLUBLINK', 'wpstream.net');
 // Scheme used when building club links.
@@ -461,24 +461,24 @@ function wpstream_my_upgrade_function( $upgrader_object, $options ) {
     $current_plugin_path_name = plugin_basename( __FILE__ );
 
     // Only act on plugin update operations.
-    if ($options['action'] == 'update' && $options['type'] == 'plugin' ) {
-        // Guard against a missing/non-array options payload.
-        if(is_array($options)):
-            // Inspect every plugin that was updated in this batch.
-            foreach($options['plugins'] as $each_plugin) {
-                // Match against this plugin.
-                if ($each_plugin==$current_plugin_path_name) {
-                    // Drop the cached API token transient.
-                    delete_transient('wpstream_token_api');
-                    // Reset the stored token expiry timestamp.
-                    update_option('wpstream_token_expire',0);
-                    // Blank out the stored current token.
-                    update_option('wpstream_current_token',' ');
-
-                }
-            }
-        endif;
+    if ( ! is_array( $options ) || ! isset( $options['action'], $options['type'] ) || 'update' !== $options['action'] || 'plugin' !== $options['type'] ) {
+        return;
     }
+
+    // A bulk update lists its plugins under 'plugins'; a single update names one under 'plugin'.
+    $updated = isset( $options['plugins'] ) ? (array) $options['plugins'] : ( isset( $options['plugin'] ) ? array( $options['plugin'] ) : array() );
+
+    // Updates of other plugins leave the token alone.
+    if ( ! in_array( $current_plugin_path_name, $updated, true ) ) {
+        return;
+    }
+
+    // Drop the cached API token transient.
+    delete_transient('wpstream_token_api');
+    // Reset the stored token expiry timestamp.
+    update_option('wpstream_token_expire',0);
+    // Blank out the stored current token.
+    update_option('wpstream_current_token',' ');
 
 
 }

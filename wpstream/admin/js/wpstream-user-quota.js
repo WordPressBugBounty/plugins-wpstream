@@ -70,6 +70,21 @@ function wpstream_format_hours(hours, decimals) {
 }
 
 /**
+ * Format one balance the way the portal does: two decimals below 10, one from 10 upwards.
+ *
+ * The pill and the dropdown share this so the same figure never shows two precisions.
+ *
+ * @param {number} amount The balance in display units (hours or GB).
+ * @return {string} Non-negative amount as text.
+ */
+function wpstream_format_balance(amount) {
+	// Negative balances display as zero.
+	amount = Math.max(0, amount);
+	// Two decimals under ten, one from ten upwards.
+	return amount.toFixed(amount < 10 ? 2 : 1);
+}
+
+/**
  * Fetch the current quota figures from the server and render them into the widget.
  *
  * @return {void}
@@ -97,14 +112,16 @@ function wpstream_fetch_and_update_quota() {
 		success: function (data) {
 			// Only update the UI when the server reports success.
 			if (data.success === true) {
+				// Other parts of the page that depend on the allowance, such as a blocked uploader, hear the fresh figures here.
+				document.dispatchEvent(new CustomEvent('wpstream:quota-updated', { detail: data.data }));
 				// Compact library headers share this poll with the legacy quota notice.
 				jQuery('[data-library-quota]').each(function () {
 					var field = this.getAttribute('data-library-quota');
 					if (data.data[field] === undefined) return;
 					var value = Number(data.data[field]);
 					if (!Number.isFinite(value)) return;
-					if (field.endsWith('_mb')) value /= 1024;
-					jQuery(this).text(wpstream_format_hours(value).toFixed(2));
+					if (field.endsWith('_mb')) value /= 1024; // data plans are reported in megabytes
+					jQuery(this).text(wpstream_format_balance(value));
 				});
 				// Pill balances follow the portal's rule: two decimals below 10, one from 10 upwards.
 				jQuery('[data-library-pill-quota]').each(function () {
@@ -113,20 +130,24 @@ function wpstream_fetch_and_update_quota() {
 					var value = Number(data.data[field]);
 					if (!Number.isFinite(value)) return;
 					value = Math.max(0, field.endsWith('_mb') ? value / 1024 : value);
-					jQuery(this).text(value.toFixed(value < 10 ? 2 : 1));
+					jQuery(this).text(wpstream_format_balance(value));
 				});
 				// Usage pills and popups: recalculate percent, meters and used/left from the fresh balance and cap.
 				jQuery('[data-library-usage]').each(function () {
 					var divisor = this.dataset.unit === 'GB' ? 1024 : 1;
 					var left = Math.max(0, Number(data.data[this.dataset.available])) / divisor;
 					var total = Number(data.data[this.dataset.total]) / divisor;
-					if (!Number.isFinite(left) || !(total > 0)) return;
+					// A cap is known only when both figures are real numbers and the cap is above zero.
+					var capKnown = Number.isFinite(left) && total > 0;
+					// The usage rows show only while a cap exists, so a cap that appears or disappears is followed without a reload.
+					this.querySelectorAll('.library-usage-mini, .library-usage-percent, .library-usage-meter, .library-usage-labels').forEach(function (part) { part.hidden = !capKnown; });
+					if (!capKnown) return;
 					var used = Math.max(0, total - left);
-					var percent = Math.min(100, Math.round(used / total * 100));
+					var percent = left > 0 ? Math.min(99, Math.round(used / total * 100)) : 100; // full is reserved for an empty balance
 					var replaceNumber = function (element, value) { element.textContent = element.textContent.replace(/^[\d.]+/, value); };
 					replaceNumber(this.querySelector('[data-usage-percent]'), percent);
-					replaceNumber(this.querySelector('[data-usage-used]'), used.toFixed(2));
-					replaceNumber(this.querySelector('[data-usage-left]'), left.toFixed(2));
+					replaceNumber(this.querySelector('[data-usage-used]'), wpstream_format_balance(used));
+					replaceNumber(this.querySelector('[data-usage-left]'), wpstream_format_balance(left));
 					this.querySelectorAll('[role=progressbar]').forEach(function (meter) {
 						meter.setAttribute('aria-valuenow', percent);
 						meter.firstElementChild.style.width = percent + '%';

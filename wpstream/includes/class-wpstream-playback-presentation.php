@@ -825,10 +825,11 @@ class Wpstream_Playback_Presentation {
 				);
 
 				// Emit the content iframe pointing at /player/live with the assembled query.
+				// Each frame gets a unique id and the channel title, so several players on one page stay distinct.
 				echo '<div class="wpstream_player_iframe_wrap">';
-				echo '<iframe id="playerFrame"
+				echo '<iframe id="' . esc_attr( wp_unique_id( 'playerFrame-' ) ) . '"
 								class="wpstream_live_channel_iframe"
-								title="' . esc_attr__( 'Embedded content', 'wpstream' ) . '"
+								title="' . esc_attr( $this->frame_title( $channel_id ) ) . '"
 								src="' . esc_url( add_query_arg( $live_channel_query_args, $live_channel_frame_base ) ) . '"
 								data-wpstream-frame-role="content"' . $this->session_product_attribute( $wpstream_live_channel_validate_url, $channel_id ) . '
 								allowfullscreen
@@ -836,7 +837,7 @@ class Wpstream_Playback_Presentation {
 						</iframe>';
 				// Add the hidden trailer iframe only when a trailer exists and the WpStream theme is active.
 				if ( '' !== $video_trailer && get_template() === 'hello-wpstream' ) {
-					echo '<iframe id="playerFrameTrailer"
+					echo '<iframe id="' . esc_attr( wp_unique_id( 'playerFrameTrailer-' ) ) . '"
 								class="wpstream_live_channel_iframe wpstream_live_channel_iframe_trailer"
 								title="' . esc_attr__( 'Embedded trailer content', 'wpstream' ) . '"
 								src="' . esc_url( add_query_arg( $live_channel_trailer_iframe_query_args, WPSTREAM_PLAYER . "/player/vod?" ) ) . '"
@@ -853,6 +854,22 @@ class Wpstream_Playback_Presentation {
 			}
 
 	    }
+
+	/**
+	 * Accessible title of a hosted player frame: the title of the item it plays.
+	 *
+	 * Two players on one page must be told apart by assistive technology, so the
+	 * item's own title is used and the generic label is only the fallback.
+	 *
+	 * @param int $post_id Post the frame plays.
+	 * @return string Plain-text title (escape on output).
+	 */
+	private function frame_title( $post_id ) {
+		// The item's own title, stripped of any markup.
+		$title = wp_strip_all_tags( get_the_title( $post_id ) );
+		// Fall back to the generic label when the item has no title.
+		return '' !== $title ? $title : __( 'Embedded content', 'wpstream' );
+	}
 
 	/**
 	 * Markup shown in place of the hosted player when Baker issued no embed key.
@@ -1330,16 +1347,27 @@ class Wpstream_Playback_Presentation {
 					);
 
 					// New iframe player when an embed URL exists; otherwise the legacy Video.js element.
-					if ( $wpstream_vod_embed_url && '' === $vod_iframe_embed_key ) {
-						// Without a Baker-issued key the hosted player cannot start: say so
-						// instead of emitting a keyless iframe.
+					// Stale embed meta (older accounts: Baker answers an HLS URL but no embed
+					// key) must not hide a playable stream. Choose the engine from what this
+					// answer actually carries: a key selects the hosted player; no key but an
+					// HLS URL falls back to the legacy Video.js player (entitlement was already
+					// decided by the caller, so the fallback is gated like any legacy render);
+					// neither means nothing can play. The legacy player carries neither the
+					// playback-session validation (global ses_encrypt option) nor the website
+					// lock (wpstream_vod_domain_lock option), which only the hosted iframe
+					// enforces, so the fallback is allowed only when both are off. The meta
+					// is kept, so a later keyed answer selects the hosted player again.
+					$vod_use_hosted = $wpstream_vod_embed_url && '' !== $vod_iframe_embed_key;
+					if ( $wpstream_vod_embed_url && '' === $vod_iframe_embed_key && ( '' === $video_path_final || $wpstream_session_encryption || $wpstream_vod_lock_to_website ) ) {
+						// No key and no fallback that can honor the restrictions: say so instead of emitting a keyless iframe.
 						echo $this->player_unavailable_notice();
-					} elseif ( $wpstream_vod_embed_url ) {
+					} elseif ( $vod_use_hosted ) {
 						// Emit the content iframe pointing at /player/vod with the assembled query.
+						// Each frame gets a unique id and the video title, so several players on one page stay distinct.
 						echo '<div class="wpstream_player_iframe_wrap">';
-						echo '<iframe id="playerFrame"
+						echo '<iframe id="' . esc_attr( wp_unique_id( 'playerFrame-' ) ) . '"
 								class="wpstream_video_on_demand_iframe"
-								title="' . esc_attr__( 'Embedded content', 'wpstream' ) . '"
+								title="' . esc_attr( $this->frame_title( $product_id ) ) . '"
 								src="' . esc_url( add_query_arg( $vod_iframe_query_args, $vod_iframe_base ) ) . '"
 								data-wpstream-frame-role="content"' . $this->session_product_attribute( $vod_validate_url, $product_id ) . '
 								allowfullscreen
@@ -1347,7 +1375,7 @@ class Wpstream_Playback_Presentation {
 						</iframe>';
 						// Add the hidden trailer iframe only when a trailer exists and the WpStream theme is active.
 						if ( '' !== $video_trailer && get_template() == 'hello-wpstream' ) {
-							echo '<iframe id="playerFrameTrailer"
+							echo '<iframe id="' . esc_attr( wp_unique_id( 'playerFrameTrailer-' ) ) . '"
 								class="wpstream_video_on_demand_iframe wpstream_video_on_demand_iframe_trailer"
 								title="' . esc_attr__( 'Embedded trailer content', 'wpstream' ) . '"
 								src="' . esc_url( add_query_arg( $vod_trailer_iframe_query_args, $vod_iframe_base ) ) . '"

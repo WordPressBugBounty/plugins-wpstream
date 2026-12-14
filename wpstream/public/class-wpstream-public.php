@@ -1595,30 +1595,16 @@ class Wpstream_Public {
 
 
         public function wpstream_non_image_content_wrapper_start() {
-            // Only wrap for logged-in viewers (purchase check needs a user).
-            if ( is_user_logged_in() ) {
-                global $product;
-                $current_user   =   wp_get_current_user();
-                // Resolve the current WooCommerce product.
-                $product        =   wc_get_product();
-
-                if($product){
-                    $product_id = $product->get_id();
-                    // Buyers get the standard wrapper; non-buyers get the "no buy" wrapper.
-                    if ( wc_customer_bought_product( $current_user->user_email, $current_user->ID, $product_id) ){
-                        echo '<div id="wpstream_product_wrap">';
-                    }else{
-                        echo '<div id="wpstream_product_wrap_no_buy">';
-                    }
-                }
+            $wrapper_id = $this->product_wrapper_id();
+            if ( '' !== $wrapper_id ) {
+                echo '<div id="' . esc_attr( $wrapper_id ) . '">';
             }
-
         }
 
         /**
      * Close the wrapper opened by wpstream_non_image_content_wrapper_start().
      *
-     * The closing div is currently commented out (left intentionally).
+     * Makes the same decision as the opening hook, so the pair stays balanced.
      *
      * @since     3.0.1
      * @return    void
@@ -1626,7 +1612,43 @@ class Wpstream_Public {
 
 
         function wpstream_non_image_content_wrapper_end() {
-           // echo '</div>';
+            if ( '' !== $this->product_wrapper_id() ) {
+                echo '</div>';
+            }
+        }
+
+        /**
+     * Which wrapper, if any, the current product page gets.
+     *
+     * Only a logged-in viewer of a streaming product (live channel, recording,
+     * or a subscription flagged as either) is wrapped; ordinary shop products
+     * are left alone.
+     *
+     * @return string Wrapper id, or '' for no wrapper.
+    */
+        private function product_wrapper_id() {
+            // The purchase check needs a signed-in viewer.
+            if ( ! is_user_logged_in() ) {
+                return '';
+            }
+
+            // Resolve the current WooCommerce product; only streaming products are wrapped.
+            $product = wc_get_product();
+            if ( ! $product || '' === $this->main->playback_presentation->classify( $product->get_id() ) ) {
+                return '';
+            }
+
+            // A password-locked product page stops after its password form, before
+            // the closing hook runs, so it must not be opened there either.
+            if ( post_password_required( $product->get_id() ) ) {
+                return '';
+            }
+
+            // Buyers get the standard wrapper; non-buyers get the "no buy" wrapper.
+            $current_user = wp_get_current_user();
+            return wc_customer_bought_product( $current_user->user_email, $current_user->ID, $product->get_id() )
+                ? 'wpstream_product_wrap'
+                : 'wpstream_product_wrap_no_buy';
         }
         
       
@@ -1675,6 +1697,42 @@ class Wpstream_Public {
      * @return    string The access or generic confirmation message.
     */
 
+        /**
+         * Whether a subscription product is a WpStream membership plan.
+         *
+         * A plan carrying no media of its own still opens WpStream content when it
+         * is the main subscription while Global Subscription Mode is on, or a
+         * published channel or video is linked to it (_wpstream_parent_sub). Any
+         * other subscription belongs to the shop.
+         *
+         * @param int $product_id Product ID.
+         * @return bool True for a WpStream membership plan.
+         */
+        private function is_wpstream_membership_plan( $product_id ) {
+            $product_id = intval( $product_id );
+
+            // Only subscription products can be membership plans.
+            if ( ! in_array( wpstream_get_product_type_slug( $product_id ), array( 'subscription', 'variable-subscription' ), true ) ) {
+                return false;
+            }
+
+            // The main subscription opens the whole catalogue, but only in Global Subscription Mode.
+            if ( 1 === intval( get_option( 'wpstream_global_sub' ) ) && $product_id === intval( get_option( 'wpstream_global_sub_id', 0 ) ) ) {
+                return true;
+            }
+
+            // Published content linked to this plan: the account-list lookup returns
+            // the plan itself plus every published item whose plan list (or bundle)
+            // names it. At least one of those items must be a live stream or a
+            // video, the same rule the My Account lists apply.
+            foreach ( wpstream_account_list_granted_ids( $product_id ) as $linked_id ) {
+                if ( $linked_id !== $product_id && in_array( $this->main->playback_presentation->classify( $linked_id ), array( 'live', 'vod' ), true ) ) {
+                    return true;
+                }
+            }
+            return false;
+        }
+
         function wpstream_get_ordered_items($order){
 
             // WooCommerce templates pass WC_Order|false (core order-received.php)
@@ -1686,10 +1744,9 @@ class Wpstream_Public {
 
             // Start from the admin-configured thank-you template (contains the {item_link} placeholder).
             $message    =  esc_html( get_option('wpstream_product_thankyou','Thanks for your purchase. You can access your item at any time by visiting the following page: {item_link}')) ;
-            $list       =   '';
-            $product_id = 0;
+            $links      =   array();
 
-            // Build a comma-separated list of links to each purchased product.
+            // Link every streamable line, whatever its position in the order.
             foreach( $order->get_items() as $line_item ) {
                 // get_product() returns false for a deleted product or a line item
                 // with no real product (e.g. the WooCommerce email-preview dummy
@@ -1698,30 +1755,26 @@ class Wpstream_Public {
                 if ( ! $product ) {
                     continue;
                 }
-                $list .= '<a href="'.esc_url( $product->get_permalink() ).'">'.esc_html( $product->get_title() ).'</a>, ';
-                $product_id = $product->get_id();
-            }
-            // Trim the trailing separator and inject the list into the template.
-            $list       = trim($list,', ');
-            $message    = str_replace('{item_link}', $list, $message);
 
-            // No resolvable product (empty order, all products deleted, or the
-            // email-preview dummy order): fall back to the generic confirmation.
-            $product = $product_id ? wc_get_product( $product_id ) : false;
-            if ( ! $product ) {
+                // Judge the line by its product (a plan's parent, not its variation):
+                // a live channel or recording by the player's own rule (media-flagged
+                // plans included), or a WpStream membership plan. Ordinary shop
+                // products and store-only subscriptions get no access link.
+                $content_id = intval( $line_item->get_product_id() );
+                if ( '' === $this->main->playback_presentation->classify( $content_id ) && ! $this->is_wpstream_membership_plan( $content_id ) ) {
+                    continue;
+                }
+                $links[] = '<a href="'.esc_url( $product->get_permalink() ).'">'.esc_html( $product->get_title() ).'</a>';
+            }
+
+            // Nothing streamable (only shop products, an empty order, deleted
+            // products or the email-preview dummy order): generic confirmation.
+            if ( empty( $links ) ) {
                 return esc_html__( 'Thank you. Your order has been received', 'wpstream' );
             }
 
-            // Streamable purchases (live stream, VOD, subscription) keep the
-            // access message; anything else gets a generic confirmation.
-            // get_type() resolves from the product_type term SLUG, so it stays
-            // correct even when a site renames the term's display name.
-            $product_type = $product->get_type();
-            if ( in_array( $product_type, array( 'live_stream', 'video_on_demand', 'subscription' ), true ) ) {
-                return $message;
-            }
-
-            return esc_html__( 'Thank you. Your order has been received', 'wpstream' );
+            // Inject the comma-separated links into the template.
+            return str_replace( '{item_link}', implode( ', ', $links ), $message );
 
 
         }

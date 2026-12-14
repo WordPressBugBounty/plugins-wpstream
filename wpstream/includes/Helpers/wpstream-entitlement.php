@@ -11,6 +11,9 @@
  * channel", this one answers "may this user WATCH it".
  *
  * The rule (see docs/adr/0001-unified-entitlement-rule.md):
+ *  - first, WordPress visibility: an unpublished post only for viewers who may
+ *    read it, a password-protected post only after its password is entered.
+ *    No filter can widen this (wpstream_viewer_can_see_post);
  *  - free WpStream post types are watchable by anyone, guests included;
  *  - whoever may manage a paid item (its author, or an admin/editor, per
  *    wpstream_can_manage_channel) may watch it without buying it;
@@ -31,6 +34,35 @@
 // Block direct file access outside of WordPress.
 if ( ! defined( 'ABSPATH' ) ) {
 	exit;
+}
+
+if ( ! function_exists( 'wpstream_viewer_can_see_post' ) ) {
+	/**
+	 * Whether WordPress lets the current viewer see a post at all.
+	 *
+	 * Visibility comes before entitlement: a post must be published (or
+	 * readable by the viewer, so authors and editors can preview drafts and
+	 * private items) and must not be waiting for its post password.
+	 *
+	 * @param int $post_id Post ID.
+	 * @return bool True when the viewer may see the post.
+	 */
+	function wpstream_viewer_can_see_post( $post_id ) {
+		$post = get_post( intval( $post_id ) );
+
+		// No such post: nothing to see.
+		if ( ! $post instanceof WP_Post ) {
+			return false;
+		}
+
+		// Unpublished posts are visible only to viewers who may read them.
+		if ( 'publish' !== $post->post_status && ! current_user_can( 'read_post', $post->ID ) ) {
+			return false;
+		}
+
+		// A password-protected post stays hidden until the password is entered.
+		return ! post_password_required( $post );
+	}
 }
 
 if ( ! function_exists( 'wpstream_user_has_paid_subscription' ) ) {
@@ -75,6 +107,12 @@ if ( ! function_exists( 'wpstream_user_entitled_for_product' ) ) {
 		// Normalise and reject non-positive IDs up front.
 		$product_id = intval( $product_id );
 		if ( $product_id <= 0 ) {
+			return false;
+		}
+
+		// Visibility comes first and is not filterable: no entitlement or
+		// membership plugin can open an unpublished or password-locked post.
+		if ( ! wpstream_viewer_can_see_post( $product_id ) ) {
 			return false;
 		}
 
@@ -164,9 +202,12 @@ if ( ! function_exists( 'wpstream_user_entitled_for_product_rule' ) ) {
 			}
 		}
 
-		// Legs 2+3 apply only to non-subscription products: completed direct
-		// purchase, or completed purchase of the bundle this product belongs to.
-		if ( 'subscription' !== $product->get_type() ) {
+		// Legs 2+3 apply only to non-subscription products (simple and variable
+		// plans alike): completed direct purchase, or completed purchase of the
+		// bundle this product belongs to. The stored product type decides, not
+		// the loaded class: without WooCommerce Subscriptions a plan loads as a
+		// simple product, and its old order must still never grant.
+		if ( ! in_array( wpstream_get_product_type_slug( $product_id ), array( 'subscription', 'variable-subscription' ), true ) ) {
 			if ( wc_customer_bought_product( $current_user->user_email, $current_user->ID, $product_id ) ) {
 				return true;
 			}

@@ -5,6 +5,10 @@ defined( 'ABSPATH' ) || exit;
 class Wpstream_Admin_Video_Creator {
     private $main;
     private $is_channel;
+    /** @var int Channel created by this request or a refresh of it, 0 while the form is still open. */
+    private $created = 0;
+    /** @var string Why a ticked Record broadcasts box was refused (no allowance left, so recording started Off); empty when nothing was refused. */
+    private $record_refusal = '';
 
     public function __construct( $main, $kind = 'vod' ) { $this->main = $main; $this->is_channel = 'live_channel' === $kind; }
 
@@ -96,8 +100,27 @@ class Wpstream_Admin_Video_Creator {
             return $args;
         };
         if ( $subscription ) { add_filter( 'wpstream_streaming_content_post_args', $stage, 100, 2 ); }
+        // A channel starts with the recording choice already resolved, so nothing before the first sync can carry the site default.
+        $record = $this->is_channel ? $this->effective_recording() : 0;
+        /**
+         * Put this form's recording choice into the new channel's default settings.
+         *
+         * @param array $defaults Default settings the channel is created with.
+         * @return array The same settings with 'record' set to this form's choice.
+         */
+        $start_with_record = function ( $defaults ) use ( $record ) {
+            // The resolved choice (1 or 0) replaces whatever the site default would give.
+            $defaults['record'] = $record;
+            return $defaults;
+        };
+        // Only a channel has a recording choice, so only a channel hooks it in.
+        if ( $this->is_channel ) { add_filter( 'wpstream_channel_default_settings', $start_with_record, 100 ); }
         try { $result = $this->main->streaming_content_creation->create( $request ); }
-        finally { remove_filter( 'wpstream_streaming_content_post_args', $stage, 100 ); }
+        finally {
+            // Both filters belong to this one request, so they are removed even when creation fails.
+            remove_filter( 'wpstream_streaming_content_post_args', $stage, 100 );
+            remove_filter( 'wpstream_channel_default_settings', $start_with_record, 100 );
+        }
         if ( empty( $result['success'] ) ) { return new WP_Error( 'creation_failed', __( 'Could not create the content. Check its name and access settings, then try again.', 'wpstream' ) ); }
         $id = (int) $result['content_id'];
         // Captions are the same field the editors use, whichever access the video has.
@@ -150,7 +173,42 @@ class Wpstream_Admin_Video_Creator {
         return $id;
     }
 
-    /** Render the connected-account creation workspace or its actionable sign-in gate. */
+    /**
+     * The recording choice a new channel starts with: On only when the box is ticked and the plan still has allowance.
+     * Off is always a real, stored choice, so the channel never inherits the site default.
+     * A ticked box that the quota refuses is reported on the success card.
+     *
+     * @return int 1 or 0.
+     */
+    private function effective_recording() {
+        // Whether the person ticked Record broadcasts on the form.
+        $ticked = '1' === $this->value( 'video_record' );
+        // The same quota rule as the broadcaster recording switch.
+        $this->record_refusal = $ticked ? wpstream_broadcaster_quota_refusal( 'recording', true ) : '';
+        // On only when ticked and nothing refused it; every other case stores Off.
+        return $ticked && '' === $this->record_refusal ? 1 : 0;
+    }
+
+    /**
+     * The channel this request created (or a refresh of it).
+     *
+     * @return int Channel id, or 0 while the form is open or nothing was created.
+     */
+    public function created() {
+        // Set by render() once a publish (or its refresh) resolves to a channel.
+        return $this->created;
+    }
+
+    /**
+     * Render the connected-account creation workspace or its actionable sign-in gate.
+     *
+     * After a successful publish (or a refresh of it) the success card is shown instead of the form,
+     * and the created id is kept for created().
+     *
+     * @param array  $recordings     Stored media files offered as a video source, keyed by file name.
+     * @param string $default_access Access selected when the form opens.
+     * @return void
+     */
     public function render( $recordings, $default_access = 'free' ) {
         // Creation tools are available only while the site is connected to WpStream.
         if ( ! $this->main->wpstream_live_connection->is_connected() ) {
@@ -163,6 +221,8 @@ class Wpstream_Admin_Video_Creator {
         if ( null === $result ) { $result = $this->published_id( $this->preset( 'library_published' ) ); }
         if ( is_wp_error( $result ) ) { echo '<div class="notice notice-error inline" role="alert"><p>' . esc_html( $result->get_error_message() ) . '</p></div>'; }
         elseif ( $result ) {
+            // Keep the created id so the page can ask for it through created().
+            $this->created = (int) $result;
             if ( '' !== $this->value( 'video_token' ) ) {
                 $success_url = add_query_arg( array(
                     'page' => $this->is_channel ? 'wpstream_live_channels' : 'wpstream_recordings',
@@ -172,7 +232,8 @@ class Wpstream_Admin_Video_Creator {
                 echo '<script>if(window.history.replaceState){window.history.replaceState(null,"",' . wp_json_encode( $success_url ) . ');}</script>';
             }
             if ( $this->is_channel ) {
-                echo '<section class="library-video-success"><h2>' . esc_html__( 'Channel created', 'wpstream' ) . '</h2><p>' . esc_html( get_the_title( $result ) ) . '</p><a class="button button-primary" href="' . esc_url( Wpstream_Broadcaster_Host::url( $result ) ) . '">' . esc_html__( 'Broadcast', 'wpstream' ) . '</a> <a class="button" href="' . esc_url( get_edit_post_link( $result ) ) . '">' . esc_html__( 'Edit channel', 'wpstream' ) . '</a></section>';
+                // The channel card offers Broadcast and Edit, plus the reason when a ticked Record box was refused.
+                echo '<section class="library-video-success library-channel-success"><h2>' . esc_html__( 'Channel created', 'wpstream' ) . '</h2><p>' . esc_html( get_the_title( $result ) ) . '</p><a class="button button-primary" href="' . esc_url( Wpstream_Broadcaster_Host::url( $result ) ) . '">' . esc_html__( 'Broadcast', 'wpstream' ) . '</a> <a class="button" href="' . esc_url( get_edit_post_link( $result ) ) . '">' . esc_html__( 'Edit channel', 'wpstream' ) . '</a>' . ( '' !== $this->record_refusal ? '<p role="alert">' . esc_html( $this->record_refusal ) . '</p>' : '' ) . '</section>';
                 return;
             }
             echo '<section class="library-video-success"><h2>' . esc_html__( 'Video published', 'wpstream' ) . '</h2><p>' . esc_html( get_the_title( $result ) ) . '</p><a class="button button-primary" href="' . esc_url( get_permalink( $result ) ) . '" target="_blank" rel="noopener">' . esc_html__( 'Open page ↗', 'wpstream' ) . '</a> <a class="button" href="' . esc_url( get_edit_post_link( $result ) ) . '">' . esc_html__( 'Edit video', 'wpstream' ) . '</a> <button type="button" class="button" data-copy-link="' . esc_attr( get_permalink( $result ) ) . '">' . esc_html__( 'Copy link', 'wpstream' ) . '</button> <a class="button" href="' . esc_url( admin_url( 'admin.php?page=wpstream_recordings&library_upload=1' ) ) . '">' . esc_html__( 'Create video', 'wpstream' ) . '</a> <a href="' . esc_url( admin_url( $this->is_channel ? 'admin.php?page=wpstream_live_channels' : 'admin.php?page=wpstream_recordings' ) ) . '">' . esc_html__( 'Back to All Videos', 'wpstream' ) . '</a><p data-copy-status role="status"></p></section>';
@@ -189,7 +250,8 @@ class Wpstream_Admin_Video_Creator {
         if ( ! $this->is_channel ) {
         echo '<div class="library-video-source">' . Wpstream_Video_Source_Panel::render( array( 'mode' => $source_mode, 'recording' => $source, 'recordings' => $recordings, 'external' => $this->value( 'video_external_url' ), 'captions' => $this->value( 'video_captions' ), 'captions_name' => 'video_captions', 'mode_name' => 'video_source_mode', 'recording_name' => 'video_source', 'external_name' => 'video_external_url', 'form' => 'library-video-form' ) ) . '</div>';
         }
-        echo '<form id="library-video-form" method="post" class="library-video-details"><h2>' . esc_html( $this->is_channel ? __( 'New channel', 'wpstream' ) : __( 'New video', 'wpstream' ) ) . '</h2>';
+        // Only a new video carries a heading inside its form; the channel form has none of its own.
+        echo '<form id="library-video-form" method="post" class="library-video-details">' . ( $this->is_channel ? '' : '<h2>' . esc_html__( 'New video', 'wpstream' ) . '</h2>' );
         wp_nonce_field( 'wpstream_publish_video', 'video_nonce' );
         echo '<input type="hidden" name="video_action" value="publish"><input type="hidden" name="video_token" value="' . esc_attr( wp_generate_uuid4() ) . '"><label for="video-title">' . esc_html( $this->is_channel ? __( 'Channel name', 'wpstream' ) : __( 'Video name', 'wpstream' ) ) . '</label><input id="video-title" name="video_title" maxlength="120" required value="' . esc_attr( $this->value( 'video_title' ) ) . '"><fieldset><legend>' . esc_html__( 'Who can watch?', 'wpstream' ) . '</legend>';
         // A choice this site cannot sell yet stays selectable and explains what it needs.
@@ -197,6 +259,10 @@ class Wpstream_Admin_Video_Creator {
             echo '<label class="library-access-option"><input type="radio" name="video_access" value="' . esc_attr( $key ) . '"' . ( isset( $choices[$key] ) ? '' : ' data-unavailable' ) . checked( $access, $key, false ) . disabled( $global && 'paid' === $key, true, false ) . '><span><strong>' . esc_html( $labels[0] ) . '</strong><small>' . esc_html( $labels[1] ) . '</small></span></label>';
         }
         echo '</fieldset>';
+        // Recording is chosen per channel, off unless ticked.
+        if ( $this->is_channel ) {
+            echo '<label class="library-record-option"><input type="checkbox" name="video_record" value="1"' . checked( '1', $this->value( 'video_record' ), false ) . '> <strong>' . esc_html__( 'Record broadcasts', 'wpstream' ) . '</strong> <small>' . esc_html__( 'Saved to Unused media files when you end.', 'wpstream' ) . '</small></label>';
+        }
         echo Wpstream_Commerce_Requirements::panels();
         if ( $global ) { echo '<p class="description">' . esc_html__( 'Your site uses subscription access. Individual pay-per-view purchases are disabled.', 'wpstream' ) . '</p>'; }
         if ( isset( $choices['paid'] ) ) {

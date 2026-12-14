@@ -55,8 +55,12 @@ $wpstream_cleanup_current_site = static function () use ( $wpdb ) {
 	delete_option( 'wpstream_current_token' );
 	delete_option( 'wpstream_token_expire' );
 	// Clean residual pre-TASK-31 names if migration never had a chance to run.
+	// These, and the old notices list, are the only WpStream options under the
+	// shared wp_estate_ / wp_stream_ prefixes, so they are deleted by name: other
+	// themes and plugins keep their own settings under those prefixes.
 	delete_option( 'wp_estate_curent_token' );
 	delete_option( 'wp_estate_token_expire' );
+	delete_option( 'wp_stream_notices' );
 	delete_transient( 'wpstream_token_api' );
 	delete_transient( 'wpstream_token_request_30' );
 
@@ -67,8 +71,6 @@ $wpstream_cleanup_current_site = static function () use ( $wpdb ) {
 	// underscores prevents SQL LIKE from broadening the ownership prefixes.
 	$wpstream_option_patterns = array(
 		$wpdb->esc_like( 'wpstream_' ) . '%',
-		$wpdb->esc_like( 'wp_estate_' ) . '%',
-		$wpdb->esc_like( 'wp_stream_' ) . '%',
 		$wpdb->esc_like( '_transient_free_event_streamName_' ) . '%',
 		$wpdb->esc_like( '_transient_timeout_free_event_streamName_' ) . '%',
 		$wpdb->esc_like( '_transient_paid_event_streamName_' ) . '%',

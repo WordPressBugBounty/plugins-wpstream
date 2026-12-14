@@ -1479,6 +1479,9 @@ ol:where(.wpstream_portal_broadcaster *) {
   color: var(--c-text);
   font-size: 13px;
   white-space: nowrap;
+  /* One font for every stat cell; fixed-width digits keep the live ticker steady. */
+  font-family: var(--font-sans, inherit);
+  font-variant-numeric: tabular-nums;
 }
 
 /* Broadcaster share-row value span — the broadcaster-only suffix over the
@@ -1511,6 +1514,15 @@ ol:where(.wpstream_portal_broadcaster *) {
   border-radius: 10px;
   border: 1px solid #FCD66A;
 }
+
+/* Live on air: green, so the only amber state is "waiting". */
+.wpstream_portal_bc_encoder_state[data-wpstream-portal-bc-encoder-state="onair"] {
+  background: var(--c-success-soft);
+  border-color: var(--c-success);
+}
+.wpstream_portal_bc_encoder_state[data-wpstream-portal-bc-encoder-state="onair"] .wpstream_portal_bc_encoder_pulse { color: var(--c-success); }
+.wpstream_portal_bc_encoder_state[data-wpstream-portal-bc-encoder-state="onair"] .wpstream_portal_bc_encoder_pulse::before { border-color: var(--c-success); }
+.wpstream_portal_bc_encoder_state[data-wpstream-portal-bc-encoder-state="onair"] .wpstream_portal_bc_encoder_pulse > span { background: var(--c-success); }
 
 /* proto: .bc-encoder-pulse (line 680) — circular dot with a pulsing ring */
 .wpstream_portal_bc_encoder_pulse {
@@ -1611,6 +1623,10 @@ ol:where(.wpstream_portal_broadcaster *) {
 .wpstream_portal_broadcaster select.wpstream_portal_select {
   appearance: none;
   padding-right: 36px;
+  /* Long channel names end in "..." instead of running under the arrow. */
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='8' viewBox='0 0 12 8'%3E%3Cpath d='m1 1 5 5 5-5' fill='none' stroke='%23252936' stroke-width='1.5'/%3E%3C/svg%3E");
   background-repeat: no-repeat;
   background-position: right 12px center;

@@ -29,13 +29,13 @@ class Wpstream_Content_Library {
         $live_flag = 'channel' === $kind ? 'yes' : 'no';
 
         // Paid items: products whose product_type term is this kind, or a
-        // subscription whose live-event flag matches this kind.
+        // subscription (simple or variable) whose live-event flag matches this kind.
         $paid_sql = post_type_exists( 'product' ) ? $wpdb->prepare(
             " OR ( p.post_type = 'product' AND EXISTS (
                 SELECT 1 FROM {$wpdb->term_relationships} tr
                 INNER JOIN {$wpdb->term_taxonomy} tt ON tt.term_taxonomy_id = tr.term_taxonomy_id AND tt.taxonomy = 'product_type'
                 INNER JOIN {$wpdb->terms} t ON t.term_id = tt.term_id
-                WHERE tr.object_id = p.ID AND ( t.slug = %s OR ( t.slug = 'subscription' AND EXISTS (
+                WHERE tr.object_id = p.ID AND ( t.slug = %s OR ( t.slug IN ( 'subscription', 'variable-subscription' ) AND EXISTS (
                     SELECT 1 FROM {$wpdb->postmeta} pm WHERE pm.post_id = p.ID AND pm.meta_key = '_subscript_live_event' AND pm.meta_value = %s
                 ) ) )
             ) )",
@@ -64,6 +64,28 @@ class Wpstream_Content_Library {
         return isset( $_GET[$key] ) && is_scalar( $_GET[$key] ) ? sanitize_text_field( wp_unslash( $_GET[$key] ) ) : $default;
     }
 
+    /**
+     * Whether a title or file name contains the searched words, the way WordPress's own lists
+     * search: letter case and accents make no difference, so "CAFÉ" and "cafe" both find "Café".
+     *
+     * @param string $text   Title or file name of one item.
+     * @param string $search What the person typed; empty matches everything.
+     * @return bool
+     */
+    private function matches_search( $text, $search ) {
+        // An empty search keeps every item.
+        if ( '' === $search ) { return true; }
+        // Both sides lose their accents and their capitals before they are compared.
+        $plain = function ( $value ) {
+            // Strip accents first, so "É" becomes "E".
+            $value = remove_accents( (string) $value );
+            // Lower-case with the multibyte function when the server has it, so non-Latin letters lower-case too.
+            return function_exists( 'mb_strtolower' ) ? mb_strtolower( $value, 'UTF-8' ) : strtolower( $value );
+        };
+        // The item matches when the plain search text appears anywhere in its plain name.
+        return false !== strpos( $plain( $text ), $plain( $search ) );
+    }
+
     private function url( $kind, $changes = array() ) {
         $pages = array( 'channel' => 'wpstream_live_channels', 'video' => 'wpstream_recordings', 'recording' => 'wpstream_all_recordings' );
         $args = array( 'page' => $pages[$kind] );
@@ -83,6 +105,8 @@ class Wpstream_Content_Library {
         if ( 'product' !== $post->post_type ) { return __( 'Free to watch', 'wpstream' ); }
         $parents = array_filter( array_map( 'absint', (array) get_post_meta( $post->ID, '_wpstream_parent_sub', true ) ) );
         if ( $parents ) { return __( 'Subscription', 'wpstream' ) . ' · ' . implode( ', ', array_map( 'get_the_title', $parents ) ); }
+        // A variable plan's prices live on its variations, so it is shown without one.
+        if ( $this->is_variable_plan( $post ) ) { return __( 'Subscription', 'wpstream' ); }
         $price = function_exists( 'wc_price' ) ? html_entity_decode( wp_strip_all_tags( wc_price( get_post_meta( $post->ID, '_regular_price', true ) ) ), ENT_QUOTES, 'UTF-8' ) : '';
         if ( 'subscription' === wpstream_get_product_type_slug( $post->ID ) ) { return __( 'Subscription', 'wpstream' ) . ' · ' . $price . ' / ' . get_post_meta( $post->ID, '_subscription_period', true ); }
         if ( 1 === (int) get_option( 'wpstream_global_sub' ) ) { return __( 'Subscription', 'wpstream' ); }
@@ -91,7 +115,50 @@ class Wpstream_Content_Library {
 
     private function access_key( $post ) {
         // Global Subscription Mode stops new pay-per-view items; an existing one keeps its own access.
-        return 'product' !== $post->post_type ? 'free' : ( 'subscription' === wpstream_get_product_type_slug( $post->ID ) || get_post_meta( $post->ID, '_wpstream_parent_sub', true ) ? 'subscription' : 'paid' );
+        return 'product' !== $post->post_type ? 'free' : ( 'subscription' === wpstream_get_product_type_slug( $post->ID ) || $this->is_variable_plan( $post ) || get_post_meta( $post->ID, '_wpstream_parent_sub', true ) ? 'subscription' : 'paid' );
+    }
+
+    /**
+     * Whether an item is a variable subscription plan.
+     *
+     * The library cannot build variations, so such an item is listed and
+     * renamed here but sold only through the full product editor.
+     *
+     * @param WP_Post $post Library item.
+     * @return bool
+     */
+    private function is_variable_plan( $post ) {
+        return 'product' === $post->post_type && 'variable-subscription' === wpstream_get_product_type_slug( $post->ID );
+    }
+
+    /**
+     * One string naming the access choices of a row form: who can watch, and
+     * the price, subscription mode, plan and billing period that choice uses.
+     *
+     * The form prints it for the values it showed; a save whose submitted
+     * values give the same string changed no access choice, so it saves only
+     * the text and leaves what another editor set since the form opened.
+     * Only the fields the chosen access uses count: the browser does not
+     * submit the others, because the page script disables them.
+     *
+     * @param array $values Field name => value, as the form posts them.
+     * @return string
+     */
+    private function access_choices( $values ) {
+        $value = function ( $name ) use ( $values ) {
+            return isset( $values[ $name ] ) && is_scalar( $values[ $name ] ) ? trim( (string) $values[ $name ] ) : '';
+        };
+        $access = $value( 'library_access' );
+        $mode   = 'subscription' === $access ? $value( 'library_subscription_mode' ) : '';
+        // The fields the page script keeps enabled for this access and subscription mode.
+        $names = array( 'library_access' );
+        if ( 'subscription' === $access ) { $names[] = 'library_subscription_mode'; }
+        if ( 'paid' === $access || ( 'subscription' === $access && 'existing' !== $mode ) ) { $names[] = 'library_price'; }
+        if ( 'subscription' === $access && 'existing' === $mode ) { $names[] = 'library_plan'; }
+        if ( 'subscription' === $access && 'existing' !== $mode ) { array_push( $names, 'library_interval', 'library_period' ); }
+        $parts = array();
+        foreach ( $names as $name ) { $parts[] = $name . '=' . $value( $name ); }
+        return implode( '|', $parts );
     }
 
     private function editor( $post, $kind ) {
@@ -105,6 +172,11 @@ class Wpstream_Content_Library {
         echo '<label>' . esc_html__( 'Title', 'wpstream' ) . '<input name="library_title" required value="' . esc_attr( $post->post_title ) . '"></label>';
         echo '<label>' . esc_html__( 'Description', 'wpstream' ) . '<textarea name="library_content" rows="4">' . esc_textarea( $post->post_content ) . '</textarea></label>';
         $access = $this->access_key( $post );
+        // A variable plan's variations are built in the full editor, so here it
+        // shows how it is sold and posts no access fields: its edits are text-only.
+        if ( $this->is_variable_plan( $post ) ) {
+            echo '<p class="library-access-note">' . esc_html__( 'Sold as a variable subscription. Change how it is sold in the full editor.', 'wpstream' ) . '</p>';
+        } else {
         echo Wpstream_Commerce_Requirements::panels();
         echo '<label>' . esc_html__( 'Who can watch?', 'wpstream' ) . '<select name="library_access">';
         $choices = array( 'free' => __( 'Free to watch', 'wpstream' ) );
@@ -113,27 +185,52 @@ class Wpstream_Content_Library {
         // A choice this site cannot sell yet stays selectable and explains what it needs.
         $unavailable = array( 'paid' => ! class_exists( 'WooCommerce' ), 'subscription' => ! class_exists( 'WC_Product_Subscription' ) );
         foreach ( $choices as $key => $label ) { echo '<option value="' . esc_attr( $key ) . '"' . ( empty( $unavailable[$key] ) ? '' : ' data-unavailable' ) . selected( $access, $key, false ) . '>' . esc_html( $label ) . '</option>'; }
-        echo '</select></label><div data-library-price' . ( 'free' === $access ? ' hidden' : '' ) . '><label>' . esc_html__( 'Price', 'wpstream' ) . ( function_exists( 'get_woocommerce_currency' ) ? ' (' . esc_html( get_woocommerce_currency() ) . ')' : '' ) . '<input name="library_price" type="number" min="0" step="any" value="' . esc_attr( get_post_meta( $post->ID, '_regular_price', true ) ) . '"></label></div>';
         $parents = (array) get_post_meta( $post->ID, '_wpstream_parent_sub', true );
         $own_plan = 'subscription' === wpstream_get_product_type_slug( $post->ID );
         // An item with its own plan keeps it, also after Global Subscription Mode is turned on.
         $plan_mode = $own_plan ? 'own' : 'existing';
+        // The price shows for pay per view and for a subscription with its own billing, as the page script does.
+        $priced = 'paid' === $access || ( 'subscription' === $access && 'existing' !== $plan_mode );
+        echo '</select></label><div data-library-price' . ( $priced ? '' : ' hidden' ) . '><label>' . esc_html__( 'Price', 'wpstream' ) . ( function_exists( 'get_woocommerce_currency' ) ? ' (' . esc_html( get_woocommerce_currency() ) . ')' : '' ) . '<input name="library_price" type="number" min="0" step="any" value="' . esc_attr( get_post_meta( $post->ID, '_regular_price', true ) ) . '"></label></div>';
         echo '<div data-library-subscription' . ( 'subscription' !== $access ? ' hidden' : '' ) . '><label>' . esc_html__( 'Subscription', 'wpstream' ) . '<select name="library_subscription_mode">';
         if ( $own_plan ) { echo '<option value="own" selected>' . esc_html__( 'Its own subscription', 'wpstream' ) . '</option>'; }
         echo '<option value="existing"' . selected( $plan_mode, 'existing', false ) . '>' . esc_html__( 'Use an existing subscription', 'wpstream' ) . '</option>';
         if ( ! get_option( 'wpstream_global_sub' ) ) { echo '<option value="create">' . esc_html__( 'Create a new subscription', 'wpstream' ) . '</option>'; }
         echo '</select></label><div data-library-plan-fields' . ( 'existing' !== $plan_mode ? ' hidden' : '' ) . '><label>' . esc_html__( 'Choose subscription', 'wpstream' ) . '<select name="library_plan"><option value="">' . esc_html__( 'Choose a subscription', 'wpstream' ) . '</option>';
+        // The plan the dropdown shows selected; empty when the stored plan is not listed.
+        $shown_plan = '';
         if ( class_exists( 'WC_Product_Subscription' ) ) {
             foreach ( wc_get_products( array( 'type' => 'subscription', 'status' => 'publish', 'limit' => -1 ) ) as $plan ) {
                 if ( $plan->get_id() === $post->ID || ! current_user_can( 'edit_post', $plan->get_id() ) ) { continue; }
+                if ( (int) ( $parents[0] ?? 0 ) === $plan->get_id() ) { $shown_plan = (string) $plan->get_id(); }
                 echo '<option value="' . intval( $plan->get_id() ) . '"' . selected( (int) ( $parents[0] ?? 0 ), $plan->get_id(), false ) . '>' . esc_html( $plan->get_name() ) . '</option>';
             }
         }
-        echo '</select></label></div><label data-library-plan-name hidden>' . esc_html__( 'Subscription name', 'wpstream' ) . '<input name="library_subscription_name"></label><div data-library-billing' . ( 'existing' === $plan_mode ? ' hidden' : '' ) . '><label>' . esc_html__( 'Bill every', 'wpstream' ) . '<select name="library_interval">';
+        echo '</select></label>';
+        // The access choices this form shows: posting them back unchanged means "access not changed".
+        $shown = $this->access_choices( array(
+            'library_access'            => $access,
+            'library_price'             => get_post_meta( $post->ID, '_regular_price', true ),
+            'library_subscription_mode' => $plan_mode,
+            'library_plan'              => $shown_plan,
+            'library_interval'          => get_post_meta( $post->ID, '_subscription_period_interval', true ) ?: 1,
+            'library_period'            => get_post_meta( $post->ID, '_subscription_period', true ) ?: 'month',
+        ) );
+        // The dropdown shows one plan; name the others so a different choice is made knowingly.
+        $other_plans = array_filter( array_map( function ( $id ) { $plan = $id ? wc_get_product( $id ) : null; return $plan ? $plan->get_name() : ''; }, array_slice( $parents, 1 ) ) );
+        if ( $other_plans && ! $own_plan ) {
+            /* translators: %s: comma-separated subscription plan names. */
+            echo '<p class="library-plan-note">' . esc_html( sprintf( __( 'Also sold through: %s. Choosing another subscription replaces all of them.', 'wpstream' ), implode( ', ', $other_plans ) ) ) . '</p>';
+        }
+        echo '</div><label data-library-plan-name hidden>' . esc_html__( 'Subscription name', 'wpstream' ) . '<input name="library_subscription_name"></label><div data-library-billing' . ( 'existing' === $plan_mode ? ' hidden' : '' ) . '><label>' . esc_html__( 'Bill every', 'wpstream' ) . '<select name="library_interval">';
         foreach ( array( 1, 2, 3, 4, 5, 6 ) as $interval ) { echo '<option value="' . intval( $interval ) . '"' . selected( get_post_meta( $post->ID, '_subscription_period_interval', true ) ?: 1, $interval, false ) . '>' . intval( $interval ) . '</option>'; }
         echo '</select></label><label>' . esc_html__( 'Period', 'wpstream' ) . '<select name="library_period">';
         foreach ( array( 'day' => __( 'Day', 'wpstream' ), 'week' => __( 'Week', 'wpstream' ), 'month' => __( 'Month', 'wpstream' ), 'year' => __( 'Year', 'wpstream' ) ) as $key => $label ) { echo '<option value="' . esc_attr( $key ) . '"' . selected( get_post_meta( $post->ID, '_subscription_period', true ) ?: 'month', $key, false ) . '>' . esc_html( $label ) . '</option>'; }
-        echo '</select></label></div></div><p><a target="_blank" rel="noopener" href="' . esc_url( get_edit_post_link( $post->ID ) ) . '">' . esc_html__( 'Open full editor ↗', 'wpstream' ) . '</a></p>';
+        echo '</select></label></div></div>';
+        // Outside every group the page script disables, so the browser always submits it.
+        echo '<input type="hidden" name="library_access_shown" value="' . esc_attr( $shown ) . '">';
+        }
+        echo '<p><a target="_blank" rel="noopener" href="' . esc_url( get_edit_post_link( $post->ID ) ) . '">' . esc_html__( 'Open full editor ↗', 'wpstream' ) . '</a></p>';
         echo '<p class="library-row-notice" data-library-row-notice role="alert"></p><div class="library-actions"><button type="button" class="button" data-library-close>' . esc_html__( 'Cancel', 'wpstream' ) . '</button><button class="button button-primary" type="submit">' . esc_html__( 'Save changes', 'wpstream' ) . '</button></div></form>';
         if ( $has_file ) { $this->source_card( $source ); }
         echo '</div></td></tr>';
@@ -196,7 +293,12 @@ class Wpstream_Content_Library {
             if ( ! in_array( $access, array( 'free', 'paid', 'subscription' ), true ) || ( 'free' !== $access && ! class_exists( 'WooCommerce' ) ) || ( 'subscription' === $access && ! class_exists( 'WC_Product_Subscription' ) ) ) { return __( 'This viewing access is unavailable.', 'wpstream' ); }
             if ( get_option( 'wpstream_global_sub' ) && 'paid' === $access && 'paid' !== $previous ) { return __( 'Individual pay-per-view purchases are disabled in Global Subscription Mode.', 'wpstream' ); }
             // Existing callers can save only text. Access fields must be explicit before altering commerce data.
-            $change_access = isset( $_POST['library_access'] );
+            // A variable plan is always text-only here: switching it would drop its variations.
+            $change_access = isset( $_POST['library_access'] ) && ! $this->is_variable_plan( $post );
+            // Access choices posted exactly as the form showed them change nothing: save only
+            // the text, so plans or prices another editor set while the form was open stay.
+            $shown_choices = isset( $_POST['library_access_shown'] ) && is_scalar( $_POST['library_access_shown'] ) ? wp_unslash( $_POST['library_access_shown'] ) : null;
+            if ( null !== $shown_choices && $this->access_choices( wp_unslash( $_POST ) ) === $shown_choices ) { $change_access = false; }
             $plan_id = 0;
             $plan_mode = isset( $_POST['library_subscription_mode'] ) && is_scalar( $_POST['library_subscription_mode'] ) ? sanitize_key( $_POST['library_subscription_mode'] ) : '';
             $own_plan = 'subscription' === wpstream_get_product_type_slug( $post->ID );
@@ -391,8 +493,7 @@ class Wpstream_Content_Library {
             // The name and size live on the source card, so the row keeps only the running time. The delete-file script
             // rewrites this element, so it is printed even when the cloud reports no time; an empty one takes no space.
             if ( isset( $this->recordings[$source] ) ) {
-                $seconds = $this->recordings[$source]['durationSeconds'] ?? 0;
-                echo '<span data-recording-file="' . esc_attr( $source ) . '">' . ( $seconds ? esc_html( $this->duration( $seconds ) ) : '' ) . '</span>';
+                echo '<span data-recording-file="' . esc_attr( $source ) . '">' . esc_html( $this->duration( $this->recordings[$source]['durationSeconds'] ?? 0 ) ) . '</span>';
             } else {
                 // A missing file is a problem worth a word on the row; the tooltip still names it.
                 echo '<span title="' . esc_attr( $source ) . '">' . esc_html__( 'File unavailable', 'wpstream' ) . '</span>';
@@ -485,6 +586,8 @@ class Wpstream_Content_Library {
         // Access comes first under the title, followed by the quieter details.
         echo '</div><div class="library-meta"><span' . ( 'free' === $this->access_key( $post ) ? '' : ' class="library-access-badge"' ) . '>' . esc_html( $this->access( $post ) ) . '</span>';
         if ( ! $is_channel ) { $this->recording_summary( $post ); }
+        // A channel shows its id, so two channels with the same title can be told apart.
+        if ( $is_channel ) { echo '<span class="library-id">#' . intval( $id ) . '</span>'; }
         $categories = $this->listed_categories( $post );
         if ( $categories ) { echo '<span>' . esc_html( $categories ) . '</span>'; }
         echo '<span>' . esc_html( mysql2date( get_option( 'date_format' ), $post->post_date ) ) . '</span>';
@@ -545,24 +648,31 @@ class Wpstream_Content_Library {
     /**
      * Say where a cloud file came from. The cloud does not report this, but it names every
      * recording itself as "Recording - Mon Nov 2, 2026 - Channel 64 (1).mp4", where the channel
-     * and the copy number are optional. Any other name is treated as an upload.
+     * and the copy number are optional. Older recordings carry the cloud's earlier name,
+     * "Recorded_Video_Mon_02_Nov_2026_12-37-00_GMT.mp4". Any other name is treated as an upload.
      *
      * @param string $name File name from the cloud.
      * @return string The label for the Type column.
      */
     private function file_type( $name ) {
-        $is_recording = preg_match( '/^Recording - [A-Z][a-z]{2} [A-Z][a-z]{2} \d{1,2}, \d{4}( - Channel \d+)?( \(\d+\))?\.mp4$/', $name );
+        // One pattern for each naming scheme the cloud has used for recordings: the current one, then the older one.
+        $is_recording = preg_match( '/^(Recording - [A-Z][a-z]{2} [A-Z][a-z]{2} \d{1,2}, \d{4}( - Channel \d+)?( \(\d+\))?|Recorded_Video_[A-Z][a-z]{2}_\d{2}_[A-Z][a-z]{2}_\d{4}_\d{2}-\d{2}-\d{2}_GMT)\.mp4$/', $name );
         return $is_recording ? __( 'Recording', 'wpstream' ) : __( 'Uploaded', 'wpstream' );
     }
 
     /**
      * Format a length in seconds the way a player shows it: 4:05, or 1:04:05 past an hour.
      *
+     * The cloud reports -1 or nothing for a file whose length it could not read; that is no length at all.
+     *
      * @param int|float $seconds Length reported by the cloud.
-     * @return string
+     * @return string The length, or '' when the cloud has no usable one.
      */
     private function duration( $seconds ) {
-        $seconds = (int) round( $seconds );
+        // Round to whole seconds; the float cast turns a missing or text value into a number first.
+        $seconds = (int) round( (float) $seconds );
+        // Zero or a negative value means the cloud has no length for this file.
+        if ( $seconds <= 0 ) { return ''; }
         $hours = intdiv( $seconds, 3600 );
         $minutes = intdiv( $seconds % 3600, 60 );
         return $hours ? sprintf( '%d:%02d:%02d', $hours, $minutes, $seconds % 60 ) : sprintf( '%d:%02d', $minutes, $seconds % 60 );
@@ -597,7 +707,9 @@ class Wpstream_Content_Library {
         if ( $entry['pending'] ) { $this->blank_tile( 'video' ); } else { $this->file_tile( $name ); }
         echo '<div class="library-item-text"><div class="library-title-line"><span class="library-title-link storage_file_name_real" title="' . esc_attr( $name ) . '">' . esc_html( $name ) . '</span></div>';
         echo '<div class="library-meta">';
-        if ( ! empty( $file['durationSeconds'] ) ) { echo '<span class="library-duration">' . esc_html( $this->duration( $file['durationSeconds'] ) ) . '</span>'; }
+        // Every row has a length slot, so the details line up; a file without a usable length shows a dash that says why.
+        $length = $this->duration( $file['durationSeconds'] ?? 0 );
+        echo '<span class="library-duration"' . ( '' === $length ? ' title="' . esc_attr__( 'Length unavailable', 'wpstream' ) . '"' : '' ) . '>' . esc_html( '' === $length ? '–' : $length ) . '</span>';
         echo '<span>' . esc_html( size_format( (int) ( $file['size'] ?? 0 ), 1 ) ) . '</span>';
         // The cloud reports the time in milliseconds. Recordings are told apart by when they were made, so the time of day is shown too.
         $time = (int) ( $file['time'] ?? 0 );
@@ -656,7 +768,7 @@ class Wpstream_Content_Library {
         $search = $this->query( 'library_search' );
         $sort = $this->query( 'library_sort', 'date' );
         $matches = array_values( array_filter( $files, function ( $entry ) use ( $status, $search ) {
-            return ( 'all' === $status || $status === $entry['state'] ) && ( '' === $search || false !== stripos( $entry['file']['name'], $search ) );
+            return ( 'all' === $status || $status === $entry['state'] ) && $this->matches_search( $entry['file']['name'], $search );
         } ) );
         if ( 'title' === $sort ) { usort( $matches, function ( $a, $b ) { return strcasecmp( $a['file']['name'], $b['file']['name'] ); } ); }
         $pages = max( 1, (int) ceil( count( $matches ) / 10 ) );
@@ -700,8 +812,16 @@ class Wpstream_Content_Library {
             // WordPress notices stay outside the branded library to retain their own typography.
             echo '<hr class="wp-header-end"><div class="wrap wpstream-library">';
             Wpstream_Admin_Header::render( $this->main );
-            echo '<div class="library-heading"><h1>' . esc_html__( 'New channel', 'wpstream' ) . '</h1><a href="' . esc_url( admin_url( 'admin.php?page=wpstream_live_channels' ) ) . '">' . esc_html__( 'Back to All Channels', 'wpstream' ) . '</a></div>';
-            ( new Wpstream_Admin_Video_Creator( $this->main, 'live_channel' ) )->render( array() );
+            // The creator runs first so the page title can name the channel it just created.
+            $creator = new Wpstream_Admin_Video_Creator( $this->main, 'live_channel' );
+            // Capture the creator's output instead of printing it, so it can go below the title.
+            ob_start();
+            $creator->render( array() );
+            $creator_markup = ob_get_clean();
+            // Back link, then the title: the new channel's name once created, "New channel" before that.
+            echo '<a class="library-back-link" href="' . esc_url( admin_url( 'admin.php?page=wpstream_live_channels' ) ) . '">' . esc_html__( 'Back to All Channels', 'wpstream' ) . '</a>';
+            echo '<div class="library-heading"><h1>' . esc_html( $creator->created() ? get_the_title( $creator->created() ) : __( 'New channel', 'wpstream' ) ) . '</h1></div>';
+            echo $creator_markup; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- Escaped by the creator when built.
             echo '</div>';
             return;
         }
@@ -739,7 +859,7 @@ class Wpstream_Content_Library {
             // Match what the row shows: Global Subscription Mode lists paid items as Subscription.
             $row_access = $this->access_key( $post );
             if ( 'paid' === $row_access && 1 === (int) get_option( 'wpstream_global_sub' ) ) { $row_access = 'subscription'; }
-            return $in_status && ( '' === $search || false !== stripos( $post->post_title, $search ) ) &&
+            return $in_status && $this->matches_search( $post->post_title, $search ) &&
                 ( '' === $access_type || $access_type === $row_access ) &&
                 ( '' === $category || in_array( $category, wp_list_pluck( $this->categories( $post ), 'slug' ), true ) );
         } ) );
@@ -791,7 +911,12 @@ class Wpstream_Content_Library {
         foreach ( $visible as $post ) {
             $this->row( $post, $kind );
         }
-        if ( ! $visible ) { echo '<tr><td colspan="2" class="library-empty">' . esc_html( $is_channel ? __( 'No channels match. Create a channel or change your filters.', 'wpstream' ) : __( 'No videos match. Create a video or change your filters.', 'wpstream' ) ) . '</td></tr>'; }
+        if ( ! $visible ) {
+            // Filters can only hide items that exist. With none at all, the list says so instead of blaming a filter.
+            if ( 0 === $status_count( 'all' ) ) { $empty = $is_channel ? __( 'No channels yet. Create your first channel.', 'wpstream' ) : __( 'No videos yet. Create your first video.', 'wpstream' ); }
+            else { $empty = $is_channel ? __( 'No channels match. Create a channel or change your filters.', 'wpstream' ) : __( 'No videos match. Create a video or change your filters.', 'wpstream' ); }
+            echo '<tr><td colspan="2" class="library-empty">' . esc_html( $empty ) . '</td></tr>';
+        }
         echo '</tbody></table></div>';
         if ( $visible ) {
             $this->pagination( $kind, $page, $pages, count( $visible ), count( $matches ) );

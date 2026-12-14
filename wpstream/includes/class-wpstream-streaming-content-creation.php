@@ -549,6 +549,14 @@ class Wpstream_Streaming_Content_Creation {
 		$remote_channel_id = sanitize_text_field( get_post_meta( $content_id, 'channelId', true ) );
 		if ( $remote_channel_id ) {
 			update_post_meta( $content_id, '_wpstream_remote_channel_created', 1 );
+
+			// A first settings update that Baker refused is retried here, never the
+			// cloud create. Only channels carrying the flag pay for this Baker call;
+			// every other channel keeps the plain early return.
+			if ( get_post_meta( $content_id, '_wpstream_settings_sync_pending', true ) && ! $this->sync_first_settings( $content_id ) ) {
+				return array( 'success' => false, 'error' => 'settings_sync_failed', 'provisioning_status' => 'pending' );
+			}
+
 			$this->mark_provisioned( $content_id );
 			return array(
 				'success'             => true,
@@ -598,6 +606,18 @@ class Wpstream_Streaming_Content_Creation {
 			update_post_meta( $content_id, 'embedUrl', LIVE_PLAYER_URL_PREFIX . '?' . http_build_query( array( 'channelId' => $remote_channel_id ) ) );
 		}
 		update_post_meta( $content_id, '_wpstream_remote_channel_created', 1 );
+
+		// channel/create carries no settings. Send them before the channel counts as
+		// ready, or a stream the encoder starts runs with Baker's empty settings
+		// (record off). The cloud ID stays saved; if Baker refuses, the channel stays
+		// `pending` (no ready hook) and the next ensure_provisioned() retries only this update.
+		// Flag the sync first, so a refusal is retried on the next provisioning check.
+		update_post_meta( $content_id, '_wpstream_settings_sync_pending', 1 );
+		// Send the settings; on refusal the channel stays pending and is not announced as ready.
+		if ( ! $this->sync_first_settings( $content_id ) ) {
+			return array( 'success' => false, 'error' => 'settings_sync_failed', 'provisioning_status' => 'pending' );
+		}
+
 		$this->mark_provisioned( $content_id );
 
 		return array(
@@ -606,6 +626,34 @@ class Wpstream_Streaming_Content_Creation {
 			'channel_id'          => $remote_channel_id,
 			'provisioning_status' => 'provisioned',
 		);
+	}
+
+	/**
+	 * Send a channel's settings to Baker and clear the pending-sync flag on success.
+	 *
+	 * Baker not configured (`baker_success` null) counts as done: there is
+	 * nothing to retry. Only an explicit refusal (`false`) keeps the flag.
+	 *
+	 * @param int $content_id Live Channel post ID.
+	 * @return bool True when the settings are in sync (flag cleared).
+	 */
+	private function sync_first_settings( $content_id ) {
+		// Push the channel's stored settings to Baker without changing them.
+		$sync = $this->channel_settings->apply(
+			array(
+				'type'       => 'synchronize',
+				'channel_id' => $content_id,
+			)
+		);
+
+		// A local failure or an explicit Baker refusal keeps the flag for the next retry.
+		if ( empty( $sync['success'] ) || false === ( $sync['baker_success'] ?? null ) ) {
+			return false;
+		}
+
+		// In sync: clear the flag so later provisioning checks skip this Baker call.
+		delete_post_meta( $content_id, '_wpstream_settings_sync_pending' );
+		return true;
 	}
 
 	/**

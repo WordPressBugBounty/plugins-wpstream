@@ -114,9 +114,18 @@ class Wpstream_Media_List {
 			strtolower( __( 'By title - DESC', 'wpstream' ) )     => array( 'title', 'DESC' ),
 		);
 		$order_rule   = $order_map[ $order_value ] ?? array( 'date', 'ASC' );
-		$current_page = get_query_var( 'paged' ) ? absint( get_query_var( 'paged' ) ) : 1;
-		if ( is_front_page() ) {
-			$current_page = get_query_var( 'page' ) ? absint( get_query_var( 'page' ) ) : 1;
+		// Each list kind pages through its own URL argument, so two lists on one page do not share a page number.
+		$page_arg     = self::page_argument( $kind );
+		if ( isset( $_GET[ $page_arg ] ) ) { // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- read-only paging.
+			// This list's own page argument wins when the URL carries it.
+			$current_page = absint( wp_unslash( $_GET[ $page_arg ] ) );
+		} elseif ( self::page_holds_one_list() ) {
+			// Older /page/N/ and ?paged=N links still open that page when only one list could be meant.
+			$legacy_var   = is_front_page() ? 'page' : 'paged';
+			$current_page = get_query_var( $legacy_var ) ? absint( get_query_var( $legacy_var ) ) : 1;
+		} else {
+			// Several lists on the page and none named in the URL: start on page 1.
+			$current_page = 1;
 		}
 		$query_args   = array(
 			'post_type'      => 'live_channel' === $kind ? 'wpstream_product' : 'wpstream_product_vod',
@@ -168,7 +177,7 @@ class Wpstream_Media_List {
 
 		if ( ! $query->have_posts() ) {
 			$html = esc_html__( 'No media found! ', 'wpstream' )
-				. $this->render_pagination( intval( $query->max_num_pages ), max( 1, $current_page ), 2 );
+				. $this->render_pagination( intval( $query->max_num_pages ), max( 1, $current_page ), 2, $page_arg );
 			return $this->filter_list_html( $html, $kind, $options, $query );
 		}
 
@@ -228,7 +237,7 @@ class Wpstream_Media_List {
 		$html .= '</ul>';
 
 		wp_reset_postdata();
-		$html .= $this->render_pagination( intval( $query->max_num_pages ), max( 1, $current_page ), 2 );
+		$html .= $this->render_pagination( intval( $query->max_num_pages ), max( 1, $current_page ), 2, $page_arg );
 		return $this->filter_list_html( $html, $kind, $options, $query );
 	}
 
@@ -241,14 +250,19 @@ class Wpstream_Media_List {
 	private function render_free_item( $free_label ) {
 		$thumbnail = wp_get_attachment_image_src( get_post_thumbnail_id(), 'medium' );
 		$source    = isset( $thumbnail[0] ) ? $thumbnail[0] : '';
+		// Image class; the no-thumbnail fallback adds a modifier below.
+		$image_class = 'product_image';
+		// No featured image: use the bundled default logo.
 		if ( '' === $source ) {
-			$source = plugin_dir_url( dirname( __FILE__ ) ) . 'img/default_300.png';
+			$source       = plugin_dir_url( dirname( __FILE__ ) ) . 'img/default_300.png';
+			// Mark the fallback logo so the stylesheet can keep it whole instead of cropping it.
+			$image_class .= ' product_image_default';
 		}
 
 		$permalink = get_permalink();
 		$title     = wp_kses_post( get_the_title() );
 		$html      = '<li class="wpstream_product_unit">'
-			. '<a href="' . esc_url( $permalink ) . '" class="product_title" ><img class="product_image" src="' . esc_url( $source ) . '" alt="" loading="lazy"></a>'
+			. '<a href="' . esc_url( $permalink ) . '" class="product_title" ><img class="' . esc_attr( $image_class ) . '" src="' . esc_url( $source ) . '" alt="" loading="lazy"></a>'
 			. '<a href="' . esc_url( $permalink ) . '" class="product_title" >' . $title . '</a>';
 		if ( '' !== $free_label ) {
 			$html .= '<a href="' . esc_url( $permalink ) . '"class="see_product">' . $free_label . '</a>';
@@ -285,19 +299,25 @@ class Wpstream_Media_List {
 	/**
 	 * Render the existing numbered pagination window with valid list markup.
 	 *
-	 * @param int $pages        Total pages.
-	 * @param int $current_page Current shared WordPress page.
-	 * @param int $range        Links shown on either side.
+	 * @param int    $pages        Total pages.
+	 * @param int    $current_page Current page of this list.
+	 * @param int    $range        Links shown on either side.
+	 * @param string $page_arg     URL argument that carries this list's page number.
 	 * @return string
 	 */
-	private function render_pagination( $pages, $current_page, $range ) {
+	private function render_pagination( $pages, $current_page, $range, $page_arg ) {
 		if ( $pages <= 1 ) {
 			return '';
 		}
 
 		$show_items = ( $range * 2 ) + 1;
 		$html       = '<ul class="wpstream_pagination ">';
-		$html      .= '<li class="roundleft"><a href="' . esc_url( get_pagenum_link( $current_page - 1 ) ) . '"> < </a></li>';
+		// Previous arrow: a named link, or an inert marker on the first page where there is nothing before it.
+		if ( $current_page > 1 ) {
+			$html .= '<li class="roundleft"><a href="' . esc_url( $this->page_url( $page_arg, $current_page - 1 ) ) . '" aria-label="' . esc_attr__( 'Previous page', 'wpstream' ) . '">&lt;</a></li>';
+		} else {
+			$html .= '<li class="roundleft"><span aria-disabled="true">&lt;</span></li>';
+		}
 
 		for ( $page = 1; $page <= $pages; $page++ ) {
 			if ( $page >= $current_page + $range + 1 || $page <= $current_page - $range - 1 ) {
@@ -306,13 +326,61 @@ class Wpstream_Media_List {
 				}
 			}
 
-			$class = $current_page === $page ? ' class="active"' : '';
-			$html .= '<li' . $class . '><a href="' . esc_url( get_pagenum_link( $page ) ) . '" >' . intval( $page ) . '</a></li>';
+			// The current page is marked both visually and for assistive technology.
+			$is_current = $current_page === $page;
+			$class      = $is_current ? ' class="active"' : '';
+			$current    = $is_current ? ' aria-current="page"' : '';
+			$html      .= '<li' . $class . '><a href="' . esc_url( $this->page_url( $page_arg, $page ) ) . '"' . $current . '>' . intval( $page ) . '</a></li>';
 		}
 
-		$next_page = min( $pages, $current_page + 1 );
-		$html     .= '<li class="roundright"><a href="' . esc_url( get_pagenum_link( $next_page ) ) . '"> > </a></li>';
+		// Next arrow: a named link, or an inert marker on the last page.
+		if ( $current_page < $pages ) {
+			$html .= '<li class="roundright"><a href="' . esc_url( $this->page_url( $page_arg, $current_page + 1 ) ) . '" aria-label="' . esc_attr__( 'Next page', 'wpstream' ) . '">&gt;</a></li>';
+		} else {
+			$html .= '<li class="roundright"><span aria-disabled="true">&gt;</span></li>';
+		}
 		$html     .= '</ul>';
 		return $html;
+	}
+
+	/**
+	 * Tell whether the current page's content holds at most one media list shortcode.
+	 *
+	 * Lists added by a page builder are not in the content and count as none.
+	 *
+	 * @return bool
+	 */
+	private static function page_holds_one_list() {
+		// Content of the page being displayed.
+		$post    = get_post();
+		$content = $post ? (string) $post->post_content : '';
+		// Count the two media list shortcodes in it.
+		$found = preg_match_all( '/' . get_shortcode_regex( array( 'wpstream_list_media_channels', 'wpstream_list_media_vod' ) ) . '/', $content );
+		// Zero or one list means old page links cannot be ambiguous.
+		return $found <= 1;
+	}
+
+	/**
+	 * Name the URL argument that carries the page number of one list kind.
+	 *
+	 * @param string $kind `live_channel` or `vod`.
+	 * @return string
+	 */
+	private static function page_argument( $kind ) {
+		// Prefix the sanitized kind so the argument cannot clash with core query vars.
+		return 'wpstream_page_' . sanitize_key( $kind );
+	}
+
+	/**
+	 * Build the URL of one page of a list, keeping every other query argument
+	 * (including the page number of any other list on the same page).
+	 *
+	 * @param string $page_arg URL argument that carries this list's page number.
+	 * @param int    $page     Target page number.
+	 * @return string
+	 */
+	private function page_url( $page_arg, $page ) {
+		// The current URL without the core `paged` segment, then this list's page argument set on it.
+		return add_query_arg( $page_arg, max( 1, intval( $page ) ), get_pagenum_link( 1, false ) );
 	}
 }

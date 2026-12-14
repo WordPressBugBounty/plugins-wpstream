@@ -16,7 +16,68 @@ class Wpstream_Classic_Video_Creation {
         add_filter( 'rest_pre_insert_wpstream_product_vod', array( __CLASS__, 'before_rest_save' ), 10, 2 );
         add_action( 'woocommerce_process_product_meta', array( __CLASS__, 'save_product_source' ), 30 );
     }
-    /** Save a native product source only for the authorized video panel submission. */
+    /**
+     * Whether a save would leave the video with a complete source.
+     *
+     * The submitted fields are laid over the stored ones. A cloud source needs a file name and an
+     * external source needs a URL the player can play (a valid http or https address). Every save
+     * path asks this before it changes a source field or retires playback data, so a partial, empty
+     * or unplayable submission never takes a working source away.
+     *
+     * @param int    $id           Video post or product id.
+     * @param array  $fields       Submitted fields, keyed like the stored meta; missing keys keep the stored value, null removes it.
+     * @param string $file_key     Meta key of the cloud file name.
+     * @param string $external_key Meta key of the external URL.
+     * @return bool
+     */
+    public static function source_stays_complete( $id, $fields, $file_key, $external_key ) {
+        // A field that was not submitted keeps its stored value. A submitted field counts as it will be
+        // saved: WordPress deletes a meta sent as null, so null (like any non-text value) means removed.
+        /**
+         * The value a field will hold after the save, trimmed.
+         *
+         * @param string $key Meta key to read.
+         * @return string Submitted value, or the stored one when the field was not submitted.
+         */
+        $value = function ( $key ) use ( $id, $fields ) {
+            // Not submitted: the stored value stays.
+            if ( ! array_key_exists( $key, $fields ) ) {
+                return trim( (string) get_post_meta( $id, $key, true ) );
+            }
+            // Submitted: text counts as sent, anything else (null included) as removed.
+            return is_scalar( $fields[$key] ) ? trim( (string) $fields[$key] ) : '';
+        };
+        // The player picks its source by the type, cloud (2) or external (3). A submission that leaves
+        // any other type is refused when the video has a working source now; a video without one has
+        // nothing to lose and saves as before.
+        $type = $value( 'wpstream_product_type' );
+        if ( ! in_array( $type, array( '2', '3' ), true ) ) {
+            // The type stored now, before this save.
+            $stored = trim( (string) get_post_meta( $id, 'wpstream_product_type', true ) );
+            // The stored source is working when its type is cloud or external and its own field holds a value.
+            $has_working_source = in_array( $stored, array( '2', '3' ), true )
+                && '' !== trim( (string) get_post_meta( $id, '3' === $stored ? $external_key : $file_key, true ) );
+            // Refuse only when there is a working source to lose.
+            return ! $has_working_source;
+        }
+        // A cloud source is complete when its file name still holds a value.
+        if ( '3' !== $type ) {
+            return '' !== $value( $file_key );
+        }
+        // An external source is complete only when its URL survives the save's own cleaning as a valid
+        // http(s) address: the player plays nothing else, so any other scheme counts as no URL at all.
+        $url = esc_url_raw( wp_unslash( $value( $external_key ) ), array( 'http', 'https' ) );
+        return '' !== $url && false !== filter_var( $url, FILTER_VALIDATE_URL );
+    }
+    /**
+     * Save a native product source only for the authorized video panel submission.
+     *
+     * Captions save first. The source fields save only when the result keeps a complete source;
+     * the old playback data is retired before the new source is stored.
+     *
+     * @param int $id Product id being saved.
+     * @return void
+     */
     public static function save_product_source( $id ) {
         $nonce = $_POST['wpstream_native_video_nonce'] ?? '';
         if ( ! is_string( $nonce ) || ! wp_verify_nonce( $nonce, 'wpstream_native_video' ) || ! current_user_can( 'edit_post', $id ) ) { return; }
@@ -28,12 +89,38 @@ class Wpstream_Classic_Video_Creation {
         if ( isset( $_POST['wpstream_closed_captions_file'] ) && is_string( $_POST['wpstream_closed_captions_file'] ) ) {
             update_post_meta( $id, 'wpstream_closed_captions_file', esc_url_raw( wp_unslash( $_POST['wpstream_closed_captions_file'] ), array( 'http', 'https' ) ) );
         }
+        // A submission that would leave the product without a complete source changes nothing.
+        // The submitted type always counts as sent.
+        $fields = array( 'wpstream_product_type' => $type );
+        // The panel's URL field maps onto the product's external URL meta, but only when it was sent.
+        if ( isset( $_POST['wpstream_free_video_external'] ) ) {
+            $fields['_movie_url_external'] = $_POST['wpstream_free_video_external'];
+        }
+        // The WooCommerce file field already uses the meta key it saves to.
+        if ( isset( $_POST['_movie_url'] ) ) {
+            $fields['_movie_url'] = $_POST['_movie_url'];
+        }
+        // Stop before anything is retired when the result would not keep a complete source.
+        if ( ! self::source_stays_complete( $id, $fields, '_movie_url', '_movie_url_external' ) ) {
+            return;
+        }
         $external = $_POST['wpstream_free_video_external'] ?? '';
         if ( '3' === $type && ( ! is_string( $external ) || ! filter_var( $external, FILTER_VALIDATE_URL ) || ! in_array( strtolower( wp_parse_url( $external, PHP_URL_SCHEME ) ?? '' ), array( 'http', 'https' ), true ) ) ) { return; }
-        // Retire the old source before deleting its cached key lookup identity.
-        global $wpstream_plugin;
-        $wpstream_plugin->drm_key_delivery->invalidate_vod_lookup( $id );
-        foreach ( array( 'hlsDecryptionKey', 'hlsDecryptionKeyIndex', 'wpstream_vod_video_data', 'wpstream_vod_embed_key', 'wpstream_vod_embed_url' ) as $cached ) { delete_post_meta( $id, $cached ); }
+        // The effective source changes when the type changes, or when the URL (external) or the file
+        // name (cloud, only when one was sent) differs from the stored one. Captions-only saves do not.
+        $source_changed = (string) get_post_meta( $id, 'wpstream_product_type', true ) !== $type;
+        if ( '3' === $type ) {
+            $source_changed = $source_changed || esc_url_raw( $external, array( 'http', 'https' ) ) !== (string) get_post_meta( $id, '_movie_url_external', true );
+        } elseif ( isset( $_POST['_movie_url'] ) && is_scalar( $_POST['_movie_url'] ) && '' !== $_POST['_movie_url'] ) {
+            $source_changed = $source_changed || sanitize_text_field( wp_unslash( $_POST['_movie_url'] ) ) !== (string) get_post_meta( $id, '_movie_url', true );
+        }
+        // Retire the old source, and its cached key lookup identity, only when the source changed:
+        // an open encrypted player still needs the key of an unchanged source.
+        if ( $source_changed ) {
+            global $wpstream_plugin;
+            $wpstream_plugin->drm_key_delivery->invalidate_vod_lookup( $id );
+            foreach ( array( 'hlsDecryptionKey', 'hlsDecryptionKeyIndex', 'wpstream_vod_video_data', 'wpstream_vod_embed_key', 'wpstream_vod_embed_url' ) as $cached ) { delete_post_meta( $id, $cached ); }
+        }
         update_post_meta( $id, 'wpstream_product_type', (int) $type );
         if ( '3' === $type ) {
             update_post_meta( $id, '_movie_url_external', esc_url_raw( $external, array( 'http', 'https' ) ) );
@@ -53,9 +140,29 @@ class Wpstream_Classic_Video_Creation {
         }
         register_block_type( 'wpstream/video-source', array( 'render_callback' => '__return_empty_string' ) );
     }
+    /**
+     * Check a block editor save of a video before WordPress stores it.
+     *
+     * A save that would not keep a complete source loses its source fields. A save that does change
+     * the source retires the old playback data first.
+     *
+     * @param stdClass        $post    Post object prepared for the insert.
+     * @param WP_REST_Request $request The REST save request; its meta may be rewritten.
+     * @return stdClass The post object, unchanged.
+     */
     public static function before_rest_save( $post, $request ) {
+        // The meta sent with the save, and the video it belongs to (0 for a new one).
         $meta = $request->get_param( 'meta' );
         $id = (int) $request['id'];
+        // A save that would leave the video without a complete source has its source fields dropped,
+        // so the video keeps the source it has. Other fields, such as captions, save as usual.
+        if ( $id && is_array( $meta ) && ! self::source_stays_complete( $id, $meta, 'wpstream_free_video', 'wpstream_free_video_external' ) ) {
+            // Drop the three source fields from the local copy.
+            unset( $meta['wpstream_product_type'], $meta['wpstream_free_video'], $meta['wpstream_free_video_external'] );
+            // Write the trimmed meta back so WordPress saves only what is left.
+            $request->set_param( 'meta', $meta );
+        }
+        // Any source field that still differs from the stored one is a real source change.
         if ( $id && is_array( $meta ) ) {
             foreach ( array( 'wpstream_product_type', 'wpstream_free_video', 'wpstream_free_video_external' ) as $key ) {
                 if ( isset( $meta[$key] ) && (string) $meta[$key] !== (string) get_post_meta( $id, $key, true ) ) {
@@ -68,9 +175,20 @@ class Wpstream_Classic_Video_Creation {
         }
         return $post;
     }
+    /**
+     * After a block editor save, remove the field of the source type the video no longer uses.
+     *
+     * @param WP_Post         $post    The saved video.
+     * @param WP_REST_Request $request The REST save request, with meta already checked by before_rest_save().
+     * @return void
+     */
     public static function after_rest_save( $post, $request ) {
+        // The meta that was saved; nothing to clear when the save sent no source type.
         $meta = $request->get_param( 'meta' );
-        if ( ! is_array( $meta ) || ! isset( $meta['wpstream_product_type'] ) ) { return; }
+        if ( ! is_array( $meta ) || ! isset( $meta['wpstream_product_type'] ) ) {
+            return;
+        }
+        // External (3) clears the cloud file name; cloud clears the external URL.
         delete_post_meta( $post->ID, '3' === $meta['wpstream_product_type'] ? 'wpstream_free_video' : 'wpstream_free_video_external' );
     }
     public static function remove_old_panel() {

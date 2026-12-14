@@ -611,21 +611,21 @@ jQuery(document).ready(function ($) {
         }
         jQuery('#wpstream_uploaded_mes').empty().html(wpstream_admin_control_vars.upload_complete);
 
-        // Capture the original name and size (in MB) of the file.
-        var new_file_name = file.name;
+        // The size (in MB) of the file.
         var new_file_size = Math.floor(file.size / 1048576);
 
-        // Sanitize the base name (spaces to underscores, strip non-word chars)
-        // and re-attach the extension, matching the server's stored filename.
-        var new_file_name_array = new_file_name.split(".");
-        var temp_file_name = new_file_name_array[0].split(' ').join('_');
-        temp_file_name = temp_file_name.replace(/\W/g, '');
-        new_file_name = temp_file_name+'.'+new_file_name_array[new_file_name_array.length-1];
+        // The cloud stores the file under its own name, keeping letters, digits,
+        // spaces, hyphens, underscores, commas, dots and brackets and dropping
+        // everything else. The pending row carries that same name, because the
+        // processing poll finds the row by the name the cloud reports back.
+        var new_file_name = file.name.replace(/[^0-9a-z() _\-,.]/gi, '');
 
         // Build the new video wrapper markup, ending with a "pending" placeholder.
-        var to_insert='<div class="wpstream_video_wrapper"><div class="wpstream_video_title"><div class="wpstream_video_notice"></div></div>';
-        to_insert += `<div class="wpstream_video_title"><strong class="storage_file_name">${wpstream_admin_control_vars.file_name_text}</strong><span class="storage_file_name_real">`+new_file_name+`</span><span class="storage_file_size">` + new_file_size + ` MB</span></div>`;
-        to_insert += `<div class="wpstream_video_pending">${wpstream_admin_control_vars.video_processing}</div>`;
+        // The file name is inserted as text below: it is data, never HTML.
+        var to_insert = jQuery('<div class="wpstream_video_wrapper"><div class="wpstream_video_title"><div class="wpstream_video_notice"></div></div>'
+            + `<div class="wpstream_video_title"><strong class="storage_file_name">${wpstream_admin_control_vars.file_name_text}</strong><span class="storage_file_name_real"></span><span class="storage_file_size">` + new_file_size + ` MB</span></div>`
+            + `<div class="wpstream_video_pending">${wpstream_admin_control_vars.video_processing}</div></div>`);
+        to_insert.find('.storage_file_name_real').text(new_file_name);
 
         // Insert the new entry after the list heading.
         jQuery('#video_management_title').after(to_insert);

@@ -1287,9 +1287,14 @@ function wpstream_adjust_settings(input_element){
 *
 */ 
 
-/** Tell the customer that an optimistic settings change was not persisted. */
-function wpstream_show_settings_save_error() {
-    jQuery('.wpstream_error_content').text('Changes were not saved. Please try again.');
+/**
+ * Tell the customer that an optimistic settings change was not persisted.
+ *
+ * @param {string=} reason Reason the server gave; shown as plain text. The generic text is used when it is missing.
+ */
+function wpstream_show_settings_save_error(reason) {
+    // .text() never parses markup, so a server reason cannot inject HTML.
+    jQuery('.wpstream_error_content').text(reason || 'Changes were not saved. Please try again.');
     jQuery('.wpstream_modal_background').show();
     jQuery('.wpstream_error_modal_notification').show();
 }
@@ -1337,10 +1342,8 @@ function wpstream_save_options_actions(){
 
         // Defer so toggled states settle before reading them.
         var timer = setTimeout(function() {
-            // Collect every option's checked state.
-            holder.find('.wpstream_event_option_item').each(function(){
-                optionarray[jQuery(this).attr('data-attr-ajaxname')]=jQuery(this).prop("checked") ? 1 : 0 ;
-            });
+            // Send only the option that was clicked; the server keeps every other option as stored.
+            optionarray[clicked.attr('data-attr-ajaxname')] = clicked.prop("checked") ? 1 : 0;
 
             // Save the option set for this event.
             jQuery.ajax({
@@ -1398,11 +1401,12 @@ function wpstream_save_use_global_event_options() {
 			previousOptions[jQuery(this).attr('data-attr-ajaxname')] = jQuery(this).prop('checked');
 		});
 
-		var restorePreviousMode = function () {
+		// Put the toggle and inputs back and tell the customer; `reason` is the server's explanation, when it sent one.
+		var restorePreviousMode = function (reason) {
 			toggle.prop('checked', previousChecked);
 			modal.find('.wpstream_event_option_item').prop('disabled', !previousChecked);
 			wpstream_restore_settings_inputs(modal, previousOptions);
-			wpstream_show_settings_save_error();
+			wpstream_show_settings_save_error(reason);
 		};
 		// Save the preference.
 		jQuery.ajax({
@@ -1423,7 +1427,9 @@ function wpstream_save_use_global_event_options() {
 			// would save those stale values over the channel's real settings.
 			success: function (data) {
 				if (!data || true !== data.success) {
-					restorePreviousMode();
+					// wp_send_json_error nests the reason under data.data.message.
+					var reason = data && data.data && 'string' === typeof data.data.message ? data.data.message : '';
+					restorePreviousMode(reason);
 					return;
 				}
 				modal.find('.wpstream_event_option_item').prop("disabled", !checked);

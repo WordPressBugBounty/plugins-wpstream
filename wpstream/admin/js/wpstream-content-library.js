@@ -153,12 +153,15 @@ document.addEventListener('DOMContentLoaded', function () {
             closeEditors();
             row.querySelector('form').reset();
             // Reset restores values, but change-driven price and billing fields also need syncing.
-            row.querySelector('[name=library_access]').dispatchEvent(new Event('change'));
+            // A text-only row (a variable subscription) has no access selector.
+            row.querySelector('[name=library_access]')?.dispatchEvent(new Event('change'));
             focusRowMenu(row.id);
         }
     });
     /** Show only the price and subscription fields of the chosen access. */
     function bindAccess(select) {
+        // A text-only row (a variable subscription) has no access fields to sync.
+        if (!select) return;
         const sync = () => {
             const form = select.closest('form');
             const mode = form.querySelector('[name=library_subscription_mode]')?.value;

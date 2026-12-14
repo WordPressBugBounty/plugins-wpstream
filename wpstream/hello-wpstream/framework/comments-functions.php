@@ -32,6 +32,11 @@ if ( ! function_exists( 'wpstream_theme_custom_comment_title' ) ) {
 	 * @return array The modified comment section arguments.
 	 */
 	function wpstream_theme_custom_comment_title( $defaults ) {
+		// Other themes print their own comment heading: leave the form title alone there.
+		if ( 'hello-wpstream' !== get_template() ) {
+			return $defaults;
+		}
+
 		// Current post whose comments the form belongs to.
 		$post_id        = get_the_ID();
 		// Fetch the comment tallies (approved, pending, spam, etc.) for this post.

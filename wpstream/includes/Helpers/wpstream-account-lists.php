@@ -16,7 +16,8 @@ if ( ! function_exists( 'wpstream_account_list_products' ) ) {
 	/**
 	 * Collect the product IDs listed on one My Account tab for a customer.
 	 *
-	 * Walks the customer's WooCommerce orders newest first, expands a bundle or
+	 * Walks the customer's WooCommerce orders (plus guest checkouts placed with
+	 * the account's email) newest first, expands a bundle or
 	 * subscription plan line into the content it covers, keeps each product
 	 * once, drops what the shared entitlement rule denies (unpaid orders,
 	 * lapsed subscriptions) and keeps the products of the tab's kind: live
@@ -40,15 +41,30 @@ if ( ! function_exists( 'wpstream_account_list_products' ) ) {
 
 		// Without WooCommerce there are no orders to read; the filter can still add products.
 		if ( $user_id > 0 && function_exists( 'wc_get_orders' ) ) {
-			$orders = wc_get_orders(
-				array(
-					'customer_id' => $user_id,
-					'limit'       => -1,
-					'orderby'     => 'date',
-					'order'       => 'DESC',
-					'status'      => array_keys( wc_get_order_statuses() ),
-				)
+			$query  = array(
+				'limit'   => -1,
+				'orderby' => 'date',
+				'order'   => 'DESC',
+				'status'  => array_keys( wc_get_order_statuses() ),
 			);
+			$orders = wc_get_orders( array_merge( $query, array( 'customer_id' => $user_id ) ) );
+
+			// Guest checkouts under the account's email: the same identity the
+			// purchase check behind playback matches, so what plays is listed.
+			$user = get_userdata( $user_id );
+			if ( $user && '' !== $user->user_email ) {
+				$guest_orders = wc_get_orders( array_merge( $query, array( 'customer_id' => 0, 'billing_email' => $user->user_email ) ) );
+				if ( $guest_orders ) {
+					// Keep one newest-first walk across both sets.
+					$orders = array_merge( $orders, $guest_orders );
+					usort(
+						$orders,
+						function ( $a, $b ) {
+							return intval( $b->get_date_created() ? $b->get_date_created()->getTimestamp() : 0 ) <=> intval( $a->get_date_created() ? $a->get_date_created()->getTimestamp() : 0 );
+						}
+					);
+				}
+			}
 
 			foreach ( $orders as $order ) {
 				foreach ( $order->get_items() as $item ) {

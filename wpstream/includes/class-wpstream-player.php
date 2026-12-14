@@ -344,54 +344,36 @@ class Wpstream_Player{
 			define( 'DONOTCACHEPAGE', true );
 		}
 
-		$product_id   = intval( $from_sh_id );
-		$product_post = get_post( $product_id );
-		if ( ! $product_post instanceof WP_Post
-			|| ( 'publish' !== $product_post->post_status && ! current_user_can( 'read_post', $product_id ) ) ) {
+		// Render nothing for a post WordPress hides from this viewer (missing,
+		// unpublished, or still waiting for its post password).
+		$product_id = intval( $from_sh_id );
+		if ( ! wpstream_viewer_can_see_post( $product_id ) ) {
 			return;
 		}
 
         // Player depends on Video.js plus the WpStream player glue script (+styles).
         wpstream_enqueue_player_assets();
 
-        if ( is_user_logged_in() ) {
-            // Logged-in branch: gather the identifier needed to check entitlement.
-            // Entitlement gate: the single shared rule (free type / purchase /
-            // active subscription / bundle / Netflix mode).
-            if ( wpstream_user_entitled_for_product( $product_id ) ){
-                // Open the player wrapper markup.
-                echo '<div class="wpstream_player_wrapper wpstream_player_shortcode"><div class="wpstream_player_container">';
-				echo $this->main->playback_presentation->render( $product_id, 'auto' );
-                // Close the player wrapper markup.
-                echo '</div></div>';
-            }else{
-                // Logged in but not entitled: show a "not purchased" notice for paid products.
-                if( get_post_type($product_id) == 'product' ){
-                    $message = (string) get_option( 'wpstream_product_not_bought', 'You did not yet purchase this item.' );
-                    echo $this->not_entitled_notice( 'nobuy', $product_id, $message, 'wpstream_player_shortcode' );
-                }
-            }
-
-
-        }else{
-            // Logged-out branch.
-            if( get_post_type($product_id) == 'product' ){
-                // Every paid product (live, video, subscription, bundle) requires
-                // login: show a "must log in" notice instead of an empty area.
+        // Entitlement gate for guests and members alike: the single shared rule
+        // (free type / purchase / active subscription / bundle / Netflix mode),
+        // including the wpstream_user_is_entitled filter membership plugins use.
+        if ( wpstream_user_entitled_for_product( $product_id ) ) {
+            echo '<div class="wpstream_player_wrapper wpstream_player_shortcode"><div class="wpstream_player_container">';
+			echo $this->main->playback_presentation->render( $product_id, 'auto' );
+            echo '</div></div>';
+        } elseif ( 'product' === get_post_type( $product_id ) ) {
+            // Paid product the viewer may not watch: members are asked to buy,
+            // guests to log in (every paid product requires an account).
+            if ( is_user_logged_in() ) {
+                $message = (string) get_option( 'wpstream_product_not_bought', 'You did not yet purchase this item.' );
+                echo $this->not_entitled_notice( 'nobuy', $product_id, $message, 'wpstream_player_shortcode' );
+            } else {
                 $message = (string) get_option( 'wpstream_product_not_login', 'You must be logged in to watch this video.' );
                 echo $this->not_entitled_notice( 'nolog', $product_id, $message, 'wpstream_player_shortcode' );
-            }elseif( get_post_type($product_id) == 'wpstream_product' ){
-                // Free live product is watchable without login.
-                echo '<div class="wpstream_player_wrapper wpstream_player_shortcode"><div class="wpstream_player_container">';
-				echo $this->main->playback_presentation->render( $product_id, 'auto' );
-                echo '</div></div>';
-            } else if( get_post_type($product_id) == 'wpstream_product_vod' ){
-                // Free VOD product is watchable without login.
-                echo '<div class="wpstream_player_wrapper wpstream_player_shortcode"><div class="wpstream_player_container">';
-				echo $this->main->playback_presentation->render( $product_id, 'auto' );
-                echo '</div></div>';
             }
         }
+        // A free item the viewer may not watch (denied by a membership filter)
+        // renders nothing, exactly as before for a logged-in viewer.
     }
 
     
@@ -602,7 +584,6 @@ class Wpstream_Player{
                 return;
             }
             $product_id   = $product->get_id();
-            $current_user = wp_get_current_user();
             // The theme may own the player placement and switch the injection off.
             if ( ! $this->auto_insert_enabled( intval( $product_id ), 'woocommerce_before_single_product' ) ) {
                 return;
@@ -624,18 +605,10 @@ class Wpstream_Player{
                     echo $this->main->playback_presentation->render( $product_id, 'auto' );
                     echo '</div></div>';
                 } else {
-                    // Not entitled: show the appropriate "no buy" message.
-                    if( $product_type_slug=='subscription'  ){
-                        // For subscriptions, only prompt when there is no active subscription.
-                        if( !wcs_user_has_subscription( $current_user->ID, $product_id ,'active') ) {
-                            $this->wpstream_display_no_buy_message('nobuy',$product_id);
-                        }
-
-                    }else{
-                        $this->wpstream_display_no_buy_message('nobuy',$product_id);
-                    }
-
-
+                    // Not entitled: show the "no buy" message. An active
+                    // subscription would already have made the viewer entitled,
+                    // so no separate subscription lookup is needed here.
+                    $this->wpstream_display_no_buy_message('nobuy',$product_id);
                 }
 
 
@@ -684,14 +657,11 @@ class Wpstream_Player{
 
             if( get_post_type($product_id) == 'product' && $subscription_model==0 ){
                 // PPV mode: only show the notice for live/VOD/subscription product types.
-                $product                    =   wc_get_product($product_id);
                 $product_type_slug          =   wpstream_get_product_type_slug($product_id);
-                $product_type               =   $product->get_type();
-                $is_subscription_live_event =   esc_html(get_post_meta($product_id,'_subscript_live_event',true));
 
-
-
-                if( $product_type_slug=='video_on_demand' ||  $product_type_slug=='live_stream' || $product_type=='subscription'){
+                // The stored type, not the loaded class: without WooCommerce
+                // Subscriptions a plan loads as a simple product.
+                if( in_array( $product_type_slug, array( 'video_on_demand', 'live_stream', 'subscription', 'variable-subscription' ), true ) ){
                     echo $this->not_entitled_notice( $reason, $product_id, $message );
                 }
 

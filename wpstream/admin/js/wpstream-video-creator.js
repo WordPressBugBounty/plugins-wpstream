@@ -35,6 +35,13 @@ document.addEventListener('DOMContentLoaded', () => {
         external.required = !external.disabled;
         external.setCustomValidity(!external.disabled && external.value.trim() && !videoSource.externalUrl() ? workspace.querySelector('[data-video-source]').dataset.textInvalidUrl : '');
     }
+    /**
+     * Show the fields for the chosen access, and enable Publish only when nothing is missing:
+     * an access the site can sell, a source and a name. An external URL counts as a source only
+     * once the shared component has checked it and found a video.
+     *
+     * @return {void}
+     */
     function updateAccess() {
         const choice = form.querySelector('[name=video_access]:checked');
         const access = choice.value;
@@ -56,7 +63,7 @@ document.addEventListener('DOMContentLoaded', () => {
             group.querySelectorAll('input,select').forEach(input => { input.disabled = access !== 'subscription' || !selected; input.required = !input.disabled; });
         }
         // A new video needs a source and a name. Channels have no source and keep the browser's own name check.
-        const needsVideo = !!sourceMode && (sourceMode.value === 'external' ? !videoSource.externalUrl() : !source.value);
+        const needsVideo = !!sourceMode && (sourceMode.value === 'external' ? !videoSource.externalReady() : !source.value);
         const needsName = !!sourceMode && !title.value.trim();
         submit.disabled = unavailable || needsVideo || needsName;
         // Say what is still missing. An unavailable choice already explains itself in its own panel.

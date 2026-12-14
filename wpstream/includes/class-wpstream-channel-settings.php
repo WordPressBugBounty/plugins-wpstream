@@ -68,6 +68,34 @@ class Wpstream_WordPress_Channel_Settings_Storage implements Wpstream_Channel_Se
 	public function write_defaults( $settings ) {
 		return update_option( self::DEFAULTS_OPTION, $settings );
 	}
+
+	/**
+	 * Run a callback while holding the MySQL lock for one channel's settings.
+	 * The lock is re-entrant for the same connection, so a locked caller may call the Module again.
+	 * Optional on the storage port: storage without it runs the callback unlocked.
+	 *
+	 * @param int      $channel_id Channel post ID.
+	 * @param callable $callback   Work to run under the lock.
+	 * @return mixed The callback result, or null when the lock was not obtained.
+	 */
+	public function with_lock( $channel_id, $callback ) {
+		global $wpdb;
+		// One named MySQL lock per channel, so saves for different channels never wait on each other.
+		$lock = 'wpstream_settings_' . (int) $channel_id;
+		// Wait up to 30 seconds for the lock; give up (null) when another save still holds it.
+		if ( 1 !== (int) $wpdb->get_var( $wpdb->prepare( 'SELECT GET_LOCK( %s, 30 )', $lock ) ) ) {
+			return null;
+		}
+		try {
+			// Meta cached earlier in this request may predate a save that just finished.
+			wp_cache_delete( (int) $channel_id, 'post_meta' );
+			// Run the caller's work while the lock is held.
+			return $callback();
+		} finally {
+			// Always release the lock, even when the callback throws.
+			$wpdb->get_var( $wpdb->prepare( 'SELECT RELEASE_LOCK( %s )', $lock ) );
+		}
+	}
 }
 
 /** Production Baker Adapter backed by the authenticated live connection. */
@@ -166,11 +194,100 @@ class Wpstream_Channel_Settings {
 
 	/**
 	 * Apply one settings change from a compatibility Adapter.
+	 * Changes to one channel's settings run one at a time per channel, whichever endpoint sent them.
+	 * Type `synchronize` stores nothing: it pushes the channel's current settings to Baker
+	 * (used once a new channel exists in the cloud).
 	 *
 	 * @param array<string,mixed> $change Change command.
 	 * @return array<string,mixed> Result with a stable success/error shape.
 	 */
 	public function apply( $change ) {
+		// Read the change type; a malformed change has no type.
+		$type = is_array( $change ) ? ( $change['type'] ?? '' ) : '';
+		// Types that write nothing for one channel (or are invalid) need no lock.
+		if ( ! in_array( $type, array( 'save_customized', 'save_recording', 'select_mode', 'synchronize' ), true ) ) {
+			return $this->apply_change( $change );
+		}
+		// Channel-writing types run under that channel's lock.
+		return $this->with_channel_lock( (int) ( $change['channel_id'] ?? 0 ), function () use ( $change ) {
+			return $this->apply_change( $change );
+		} );
+	}
+
+	/**
+	 * Save only the named settings, keeping every other setting as stored, and make the channel use its own settings.
+	 * The read, merge, write and mode switch all happen under one hold of the channel lock, so overlapping saves cannot overwrite each other.
+	 *
+	 * @param int   $channel_id Channel post ID.
+	 * @param array $changes    Setting key => value for the settings being changed.
+	 * @return array<string,mixed> Result of the save.
+	 */
+	public function save_changes( $channel_id, $changes ) {
+		$channel_id = (int) $channel_id;
+		return $this->with_channel_lock( $channel_id, function () use ( $channel_id, $changes ) {
+			// The channel settings in force now, limited to the keys a channel stores.
+			$stored  = array_intersect_key( $this->read( $channel_id )['options'], array_flip( self::CHANNEL_KEYS ) );
+			// Lay the changed settings over the stored ones; everything else keeps its value.
+			$options = array_merge( $stored, $changes );
+			// Turning recording On follows the same plan rule as the recording switch; turning it Off is always allowed.
+			$refusal = $this->record_turn_on_refusal( $stored['record'] ?? 0, $options['record'] ?? 0 );
+			if ( '' !== $refusal ) {
+				return array( 'success' => false, 'error' => $refusal );
+			}
+			// Save the merged settings as the channel's own (the lock is re-entrant, so apply() can lock again).
+			$result = $this->apply( array( 'type' => 'save_customized', 'channel_id' => $channel_id, 'options' => $options ) );
+			// Stop on a failed save so the mode is not switched to settings that were not stored.
+			if ( empty( $result['success'] ) ) {
+				return $result;
+			}
+			// Make the channel use its own settings instead of the site defaults.
+			return $this->apply( array( 'type' => 'select_mode', 'channel_id' => $channel_id, 'mode' => 'customized' ) );
+		} );
+	}
+
+	/**
+	 * The reason a change of the recording setting is refused by the plan.
+	 * Only turning recording from Off to On depends on the plan; every other change is allowed.
+	 *
+	 * @param mixed $before Recording value in force now.
+	 * @param mixed $after  Recording value the change would put in force.
+	 * @return string Reason text, empty when the change is allowed.
+	 */
+	private function record_turn_on_refusal( $before, $after ) {
+		// Not an Off to On change, or no plan rule available: nothing to refuse.
+		if ( 1 !== (int) $after || 1 === (int) $before || ! function_exists( 'wpstream_broadcaster_recording_refusal' ) ) {
+			return '';
+		}
+		// Ask the plan rule whether recording may be turned On.
+		return wpstream_broadcaster_recording_refusal( '1' );
+	}
+
+	/**
+	 * Run a callback under the storage's per-channel lock, when the storage offers one.
+	 * Storage without a lock (the in-memory test doubles) runs it directly.
+	 *
+	 * @param int      $channel_id Channel post ID.
+	 * @param callable $callback   Work to run.
+	 * @return array<string,mixed> The callback result, or a busy error when the lock was not obtained.
+	 */
+	private function with_channel_lock( $channel_id, $callback ) {
+		// Storage without a lock: run the work directly.
+		if ( ! method_exists( $this->storage, 'with_lock' ) ) {
+			return $callback();
+		}
+		// Run the work under the storage lock.
+		$result = $this->storage->with_lock( $channel_id, $callback );
+		// A null result means the lock was not obtained: report the channel as busy.
+		return null === $result ? array( 'success' => false, 'error' => 'busy' ) : $result;
+	}
+
+	/**
+	 * Apply one settings change without taking the channel lock.
+	 *
+	 * @param array<string,mixed> $change Change command.
+	 * @return array<string,mixed> Result with a stable success/error shape.
+	 */
+	private function apply_change( $change ) {
 		if ( ! is_array( $change ) ) {
 			return array( 'success' => false, 'error' => 'invalid_change' );
 		}
@@ -232,6 +349,11 @@ class Wpstream_Channel_Settings {
 			return array( 'success' => true, 'state' => $this->read( $channel_id ) );
 		}
 
+		// Push the stored settings unchanged, so Baker starts the channel with what the settings screen shows.
+		if ( 'synchronize' === $type ) {
+			return $this->synchronize_after_save( $channel_id );
+		}
+
 		if ( 'save_recording' === $type ) {
 			if ( ! isset( $change['record'] ) || ! in_array( $change['record'], array( 0, 1 ), true ) ) {
 				return array( 'success' => false, 'error' => 'invalid_recording' );
@@ -253,7 +375,25 @@ class Wpstream_Channel_Settings {
 			if ( ! in_array( $mode, array( 'defaults', 'customized' ), true ) ) {
 				return array( 'success' => false, 'error' => 'invalid_mode' );
 			}
-			if ( 'customized' === $mode && ! is_array( $this->storage->read_customized( $channel_id ) ) ) {
+			// The recording value that would be in force after the switch: the saved own settings, or the creation snapshot.
+			$state    = $this->read( $channel_id );
+			$saved    = $this->storage->read_customized( $channel_id );
+			$snapshot = $this->storage->read_default_snapshot( $channel_id );
+			if ( 'customized' === $mode ) {
+				$record_after = is_array( $saved ) ? ( $saved['record'] ?? 0 ) : $state['options']['record'];
+			} elseif ( is_array( $snapshot ) ) {
+				$record_after = $snapshot['record'] ?? 0;
+			} else {
+				// No snapshot yet: the switch will create one from the current site defaults (as read() does), so judge those.
+				$record_after = $this->channel_values( $this->storage->read_defaults() )['record'];
+			}
+			// Nothing is written when the switch would turn recording On against the plan.
+			$refusal = $this->record_turn_on_refusal( $state['options']['record'], $record_after );
+			if ( '' !== $refusal ) {
+				return array( 'success' => false, 'error' => $refusal, 'refused' => true );
+			}
+			// First switch to own settings: seed them from the settings in force now.
+			if ( 'customized' === $mode && ! is_array( $saved ) ) {
 				$baseline = $this->read( $channel_id );
 				$this->storage->write_customized( $channel_id, $this->channel_values( $baseline['options'] ) );
 			}
@@ -274,7 +414,8 @@ class Wpstream_Channel_Settings {
 			return $validation;
 		}
 		$submitted  = $validation['values'];
-		$previous   = $this->channel_values( $this->storage->read_customized( $channel_id ) );
+		// The settings in force now (the site defaults for a channel still on them) are what the submitted ones are compared with.
+		$previous   = $this->channel_values( $this->read( $channel_id )['options'] );
 
 		$speed_newly_enabled =
 			( 1 !== $previous['low_latency'] && 1 === $submitted['low_latency'] )

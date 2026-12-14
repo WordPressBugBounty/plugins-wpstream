@@ -73,7 +73,9 @@ class Wpstream_Drm_Key_Delivery {
 			if ( ! empty( $free_result['handled'] ) ) {
 				return $free_result;
 			}
-			return $this->deliver_paid_vod( $identifier );
+			// No free listing the viewer may watch: a paid listing of the same
+			// recording can still unlock it.
+			return $this->deliver_paid_vod( $identifier, intval( $free_result['refused_id'] ?? 0 ) );
 		}
 
 		return $this->deliver_live( $identifier );
@@ -128,6 +130,12 @@ class Wpstream_Drm_Key_Delivery {
 			return $this->deliver_paid_live( $identifier, $stream_name );
 		}
 
+		// Free does not mean open: a password-locked channel, or one a membership
+		// plugin denies, gets no key, exactly as its player is withheld.
+		if ( ! wpstream_user_entitled_for_product( intval( $post_ids[0] ) ) ) {
+			return $this->denied( 'live - not viewable', 'live', intval( $post_ids[0] ), 'not_entitled' );
+		}
+
 		$key = $this->fetch_live_key( intval( $post_ids[0] ), $identifier );
 		if ( '' === $key ) {
 			return $this->empty_key_result();
@@ -160,7 +168,8 @@ class Wpstream_Drm_Key_Delivery {
 						array(
 							'taxonomy' => 'product_type',
 							'field'    => 'slug',
-							'terms'    => array( 'live_stream', 'subscription' ),
+							// Simple and variable plans both sell live channels.
+							'terms'    => array( 'live_stream', 'subscription', 'variable-subscription' ),
 						),
 					),
 					'fields'         => 'ids',
@@ -241,9 +250,20 @@ class Wpstream_Drm_Key_Delivery {
 		return $key;
 	}
 
-	private function deliver_paid_vod( $identifier ) {
+	/**
+	 * Deliver a recording's key through a paid listing the viewer owns.
+	 *
+	 * @param string $identifier Key index the player requests.
+	 * @param int    $refused_id Free listing of the same recording the viewer may
+	 *                           not watch, 0 when there is none; a refusal then
+	 *                           names it as not entitled.
+	 * @return array Delivery result.
+	 */
+	private function deliver_paid_vod( $identifier, $refused_id = 0 ) {
 		if ( ! is_user_logged_in() || 0 === intval( get_current_user_id() ) ) {
-			return $this->denied( 'vod - user not log or no answer', 'vod', 0, 'not_logged_in' );
+			return $refused_id
+				? $this->denied( 'vod - not viewable', 'vod', $refused_id, 'not_entitled' )
+				: $this->denied( 'vod - user not log or no answer', 'vod', 0, 'not_logged_in' );
 		}
 
 		$cache_key = 'wpstream_paid_vod_key_index_' . $identifier;
@@ -265,7 +285,8 @@ class Wpstream_Drm_Key_Delivery {
 						array(
 							'taxonomy' => 'product_type',
 							'field'    => 'slug',
-							'terms'    => array( 'video_on_demand', 'subscription' ),
+							// Simple and variable plans both sell recordings.
+							'terms'    => array( 'video_on_demand', 'subscription', 'variable-subscription' ),
 						),
 					),
 					'fields'         => 'ids',
@@ -276,7 +297,9 @@ class Wpstream_Drm_Key_Delivery {
 		}
 
 		if ( empty( $post_ids ) ) {
-			return $this->denied( 'vod - no item', 'vod', 0, 'unknown_item' );
+			return $refused_id
+				? $this->denied( 'vod - not viewable', 'vod', $refused_id, 'not_entitled' )
+				: $this->denied( 'vod - no item', 'vod', 0, 'unknown_item' );
 		}
 
 		// Several products can sell the same recording (same key index); owning
@@ -332,13 +355,28 @@ class Wpstream_Drm_Key_Delivery {
 			return array( 'handled' => false );
 		}
 
-		$encoded = get_post_meta( intval( $post_ids[0] ), 'hlsDecryptionKey', true );
+		// Free does not mean open: a password-locked video, or one a membership
+		// plugin denies, gives no key, exactly as its player is withheld. Several
+		// listings can share one recording; any one the viewer may watch unlocks it.
+		$post_id = 0;
+		foreach ( $post_ids as $candidate_id ) {
+			if ( wpstream_user_entitled_for_product( intval( $candidate_id ) ) ) {
+				$post_id = intval( $candidate_id );
+				break;
+			}
+		}
+		if ( 0 === $post_id ) {
+			// Not answered here: the paid lookup decides, and refuses for this listing.
+			return array( 'handled' => false, 'refused_id' => intval( $post_ids[0] ) );
+		}
+
+		$encoded = get_post_meta( $post_id, 'hlsDecryptionKey', true );
 		$key     = base64_decode( (string) $encoded, true );
 		if ( false === $key || '' === $key ) {
 			return $this->empty_key_result();
 		}
 
-		return $this->key_result( $key, 301, false, 'vod', intval( $post_ids[0] ) );
+		return $this->key_result( $key, 301, false, 'vod', $post_id );
 	}
 
 	/**

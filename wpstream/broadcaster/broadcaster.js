@@ -1,3 +1,12 @@
+/**
+ * WpStream in-browser broadcaster.
+ *
+ * Drives the go-live page: camera/microphone capture and preview, the
+ * WebRTC (WHIP) publish flow, channel turn-on polling, the recording switch,
+ * the live stats fed by the QoS meter socket, the encoder panels and the
+ * module modals. Exposes window.wpstreamPortal.broadcaster for host pages.
+ */
+
 /** Set broadcaster visibility through CSS classes, retaining layout display modes. */
 function wpstreamBroadcasterDisplay(element, display) {
     element.classList.remove('wpstream-bc-hidden', 'wpstream-bc-display-flex', 'wpstream-bc-display-block', 'wpstream-bc-display-inline');
@@ -281,7 +290,7 @@ document.addEventListener("DOMContentLoaded", function () {
 	// WebRTC video stats (bitrate + fps) every ~10s and beacon one sample
 	// per window to the Stream B ingest endpoint. This yields a per-attempt
 	// quality time-series that Stream C can join back to the funnel via
-	// attempt_id. Viewers is NOT available encoder-side (the backend / SNS
+	// attempt_id. Viewers is NOT available encoder-side (the backend
 	// supplies it later), so it is deliberately omitted from the payload.
 	//
 	// Liftability: the transport goes through the trackQosSafe() seam â€”
@@ -489,25 +498,44 @@ document.addEventListener("DOMContentLoaded", function () {
 	var recordingRevision = 0;
 	var recordingError = '';
 
-	/** Paint all source panels from the selected channel, never from a hidden tab's input. */
+	/**
+	 * Paint all source panels from the selected channel, never from a hidden tab's input.
+	 * The switch is locked while a save is running, while the channel is not
+	 * stopped, or (for an Off switch) while the plan has no allowance to record.
+	 *
+	 * @return {void}
+	 */
 	function renderRecording() {
 		var on = [true, 1, '1', 'true'].indexOf(config.record) !== -1;
 		var copy = config.recording_strings || {};
-		var locked = recordingSaving || recordingLoading || !resolveSelectedChannelId() ||
-			viewedChannelStatus !== 'stopped' || channelIsExternalLive() || selectedIsPublishing() || selectedIsTurningOn();
+		// The channel is not stopped: the switch is locked until it is, and the card says so.
+		var channelRunning = viewedChannelStatus !== 'stopped' || channelIsExternalLive() || selectedIsPublishing() || selectedIsTurningOn();
+		var locked = recordingSaving || recordingLoading || !resolveSelectedChannelId() || channelRunning;
 		document.querySelectorAll('.wpstream_portal_broadcaster [data-wpstream-portal-bc-recording]').forEach(function (card) {
 			var title = on ? copy.on : copy.off;
 			var input = card.querySelector('input');
 			input.checked = on;
-			input.disabled = locked;
+			// The server decides whether hours allow a change: printed with the page, then refreshed by each status read.
+			var quotaReason = config.recording_quota_reason !== undefined ? config.recording_quota_reason : ( card.querySelector('[data-wpstream-portal-bc-recording-error]').dataset.reason || '' );
+			// Only an Off switch is held by the plan; an On switch can always be turned off.
+			if ( on ) { quotaReason = ''; }
+			input.disabled = locked || '' !== quotaReason;
 			input.setAttribute('aria-label', title);
 			card.querySelector('[data-wpstream-portal-bc-recording-title]').textContent = title;
-			card.querySelector('[data-wpstream-portal-bc-recording-help]').textContent = on ? copy.saved : copy.unsaved;
-			card.querySelector('[data-wpstream-portal-bc-recording-error]').textContent = recordingError;
+			// Help line: what happens to the broadcast, plus why the switch is locked while the channel runs.
+			card.querySelector('[data-wpstream-portal-bc-recording-help]').textContent = ( on ? copy.saved : copy.unsaved ) + ( channelRunning && copy.locked ? ' ' + copy.locked : '' );
+			// A save error wins; otherwise show the plan's reason (empty when allowed).
+			card.querySelector('[data-wpstream-portal-bc-recording-error]').textContent = recordingError || quotaReason;
 		});
 	}
 
-	/** Save a channel option once; stale completions cannot repaint a different selected channel. */
+	/**
+	 * Save a channel option once; stale completions cannot repaint a different selected channel.
+	 * On failure the switch goes back to its previous state and shows the server's reason.
+	 *
+	 * @param {Event} event Change event from the recording switch.
+	 * @return {void}
+	 */
 	function saveRecording(event) {
 		var input = event.target.closest('[data-wpstream-portal-bc-recording-toggle]');
 		if (!input || input.disabled) return;
@@ -524,10 +552,11 @@ document.addEventListener("DOMContentLoaded", function () {
 				if (!response.success) throw new Error(response.error || 'UPDATE_FAILED');
 				if (revision === recordingRevision) config.record = response.record;
 			})
-			.catch(function () {
+			.catch(function (error) {
 				if (revision === recordingRevision) {
 					config.record = previous;
-					recordingError = config.recording_strings.failed;
+					// The server's own reason (for example, no hours left) explains the failure; a network failure gets the generic line.
+					recordingError = ( error instanceof Error && error.message && error.message !== 'UPDATE_FAILED' ) ? error.message : config.recording_strings.failed;
 				}
 			})
 			.finally(function () {
@@ -1013,7 +1042,7 @@ document.addEventListener("DOMContentLoaded", function () {
 	/**
 	 * Start the live-stats section for a browser WHIP broadcast. A channel has
 	 * a SINGLE set of live stats (Viewers, Duration, Bitrate, Health), all
-	 * sourced from the chandler QoS meter socket â€” the SAME source the
+	 * sourced from the QoS meter socket â€” the SAME source the
 	 * External-encoder panel uses â€” so this just opens that socket.
 	 * renderChannelStats() (the QoS message handler) writes all four cells.
 	 * Called from updateStatus() the moment ICE reaches `connected`.
@@ -1280,7 +1309,7 @@ document.addEventListener("DOMContentLoaded", function () {
 	 * SINGLE source of truth for the live-stats section â€” Viewers, Duration,
 	 * Bitrate, Health. A channel has ONE set of live stats no matter how it is
 	 * fed (browser WHIP broadcast OR external encoder); they all come from the
-	 * same chandler QoS bwHistory. Both modes call this from the QoS message
+	 * same QoS meter bwHistory. Both modes call this from the QoS message
 	 * handler, so the four cells render identically. Writes into BOTH stat grids
 	 * (LIVE + External panels) via setStatText()/applyHealth() â€” the panels are
 	 * mutually exclusive so writing the hidden one is harmless.
@@ -1352,14 +1381,14 @@ document.addEventListener("DOMContentLoaded", function () {
 		}
 
 		// --- Bitrate â€” the channel's live ingest rate (bwIn), falling back
-		//     to the 1s rolling average. bits/s â†’ kbps, thin-space thousands
-		//     separator (e.g. "4 800 kbps") for the live value.
+		//     to the 1s rolling average. bits/s â†’ kbps, plain digits
+		//     (e.g. "4800 kbps") for the live value.
 		var raw = last( bwHistory.bwIn );
 		if ( raw == null ) raw = last( bwHistory.avgBwIn1 );
 		if ( raw != null ) {
 			var kbps = Math.round( raw / 1000 );
-			var formatted = String( kbps ).replace( /\B(?=(\d{3})+(?!\d))/g, ' ' );
-			setStatText( 'bitrate', formatted + ' kbps' );
+			// Plain digits: a space as thousands separator reads as two numbers.
+			setStatText( 'bitrate', kbps + ' kbps' );
 		} else {
 			unsampled.push( 'bitrate' );
 		}
@@ -1381,7 +1410,7 @@ document.addEventListener("DOMContentLoaded", function () {
 	}
 
 	/**
-	 * Open the chandler QoS meter socket and start requesting getQos every
+	 * Open the QoS meter socket (URL returned by the API) and start requesting getQos every
 	 * 5s. Each reply carries a bwHistory object; we read the live viewer
 	 * count and compute a health rating from it. Idempotent â€” bails if the
 	 * socket or poll is already running, leaving the cells' data untouched. Bails
@@ -1943,6 +1972,9 @@ document.addEventListener("DOMContentLoaded", function () {
 		if (guidance) guidance.hidden = !show;
 		var previewButton = root && root.querySelector('[data-wpstream-portal-bc-show-preview]');
 		if (previewButton) previewButton.hidden = !cameraPermissionsChecked || show || !browserPicked || streamingStarted || broadcasterIsTurningOn();
+		// "Camera ready" is only true once permission is known to be granted; it is printed hidden until then.
+		var readyNote = root && root.querySelector('.wpstream_portal_bc_offair_sub');
+		if (readyNote) readyNote.hidden = ! ( cameraPermissionsChecked && cameraPermissionsGranted );
 		if (!localStream && root) root.classList.remove('wpstream_portal_bc_preview_shown');
 	}
 
@@ -3167,9 +3199,9 @@ document.addEventListener("DOMContentLoaded", function () {
 		// it resolves and we hand the whipUrl to proceedWithStreaming().
 		// The poll clears its interval on resolve. We use the
 		// poll-resolved whipUrl, not the Phase 2 whipUrl, because the
-		// Phase 2 response's whipUrl is preliminary — plumber's WHIP
+		// Phase 2 response's whipUrl is preliminary — the WHIP
 		// endpoint is not actually provisioned (returns 401 + no CORS)
-		// until the SNS callback flips the channel record to 'active'.
+		// until the API reports the channel as 'active'.
 		// applyInfoFromResponse() still runs on every tick so encoder
 		// readouts (obs_uri / obs_stream / etc.) populate as soon as
 		// baker has them, independent of the resolve gate.
@@ -3271,7 +3303,7 @@ document.addEventListener("DOMContentLoaded", function () {
 	 * IMPORTANT — End Broadcast stops the STREAMING only, never the channel.
 	 * There is NO /channel/stop call here (or anywhere in the broadcaster):
 	 *   - Live stop: end the WHIP session via input.stopStreaming(). The
-	 *     backend reconciles the channel record when SNS sees the publisher
+	 *     backend reconciles the channel record when it sees the publisher
 	 *     drop.
 	 *   - Cancel (turning-on in flight): cancelTurnOn() tears down the
 	 *     client-side Phase 2 fetch / Phase 3 poll. The half-created event is
@@ -3352,19 +3384,13 @@ document.addEventListener("DOMContentLoaded", function () {
 
 		if (input) {
 			input.stopStreaming();
-			// Re-acquire the camera for the preview. createInput() disables Start
-			// at its top while acquiring and re-enables it on success via the
-			// external-live-gated enableStartButton() — which would leave Start
-			// DISABLED if this just-ended channel still reads 'active' server-side
-			// (the "trapped disabled Start" bug). The onReady callback fires once
-			// the camera is ready, AFTER enableStartButton(), so force Start
-			// enabled there: a channel WE just ended is never external-live.
-			createInput( false, false, function () {
-				if ( streamingButton ) { streamingButton.disabled = false; }
-			} );
 		}
-		// (No camera to re-acquire when input is already released — bcTeardownControls
-		// above has already enabled Start, so the former else-branch is redundant.)
+		// End Broadcast hands the camera and microphone back. Start Broadcast and
+		// Show preview open them again on the user's next action.
+		// bcTeardownControls() above already left Start enabled.
+		releaseBrowserCamera();
+		// An explicit stop withdraws the opt-in, so returning from another tab does not reopen the devices.
+		cameraOptedIn = false;
 
 		// showMessage("Broadcasting stopped", "info");
 		updateInputState(false);
@@ -3871,19 +3897,7 @@ document.addEventListener("DOMContentLoaded", function () {
 					var bcStartInFlight = broadcasterIsTurningOn();
 					if ( ! streamingStarted && ! bcStartInFlight ) {
 						log( '[broadcaster] encoder-tab external: releasing in-browser camera (not streaming)' );
-						releasePreviewStream();
-						if ( input ) {
-							try { input.remove(); } catch ( e ) {}
-							input = null;
-						}
-						if ( localStream ) {
-							try { localStream.getTracks().forEach( function ( t ) { t.stop(); } ); } catch ( e ) {}
-							localStream = null;
-						}
-						if ( videoElement ) {
-							try { videoElement.srcObject = null; } catch ( e ) {}
-							wpstreamBroadcasterDisplay(videoElement, 'none');
-						}
+						releaseBrowserCamera();
 					} else {
 						log( '[broadcaster] encoder-tab external: keeping camera (broadcast live or starting in flight)', { streamingStarted: streamingStarted, starting: bcStartInFlight } );
 					}
@@ -4104,6 +4118,12 @@ document.addEventListener("DOMContentLoaded", function () {
 				var root = hidePreviewButton.closest('.wpstream_portal_broadcaster');
 				if (root) {
 					root.classList.remove('wpstream_portal_bc_preview_shown');
+					// Hiding the preview also turns the camera and microphone off,
+					// unless a broadcast is live or starting and needs them.
+					if ( ! streamingStarted && ! broadcasterIsTurningOn() ) {
+						releaseBrowserCamera();
+						cameraOptedIn = false;
+					}
 					var showPreviewButton = root.querySelector('[data-wpstream-portal-bc-show-preview]');
 					if (showPreviewButton && !showPreviewButton.hidden) showPreviewButton.focus();
 				}
@@ -4201,6 +4221,42 @@ document.addEventListener("DOMContentLoaded", function () {
 		if ( videoElement && videoElement.srcObject && ! ( typeof localStream !== 'undefined' && localStream ) ) {
 			try { videoElement.srcObject = null; } catch ( e ) {}
 		}
+	}
+
+	/**
+	 * Turn the in-browser camera and microphone fully off.
+	 *
+	 * Used wherever the page has no reason to hold the devices (preview hidden,
+	 * broadcast ended, streaming-software tab). Stops every track of the held
+	 * stream, drops the OvenLiveKit input and detaches the <video>, so the
+	 * browser's device-in-use indicator goes dark. The next Start Broadcast or
+	 * Show preview acquires the devices again through createInput().
+	 * Callers must not use this while a broadcast is live or starting.
+	 *
+	 * @return {void}
+	 */
+	function releaseBrowserCamera() {
+		// Step 1 — stop the permission-aware preview stream, if any.
+		releasePreviewStream();
+		// Step 2 — drop the OvenLiveKit input (it holds the capture session).
+		if ( input ) {
+			try { input.remove(); } catch ( e ) {}
+			input = null;
+		}
+		// Step 3 — stop every track of the stream OvenLiveKit acquired.
+		if ( localStream ) {
+			try { localStream.getTracks().forEach( function ( t ) { t.stop(); } ); } catch ( e ) {}
+			localStream = null;
+		}
+		// Step 4 — invalidate any acquisition still in flight so it cannot re-open the devices.
+		mediaGeneration++;
+		// Step 5 — detach and hide the now-empty video element.
+		if ( videoElement ) {
+			try { videoElement.srcObject = null; } catch ( e ) {}
+			wpstreamBroadcasterDisplay( videoElement, 'none' );
+		}
+		// Step 6 — bring the gate / Show preview button back in line with the empty state.
+		updateCameraGate();
 	}
 
 	/**
@@ -4541,8 +4597,8 @@ document.addEventListener("DOMContentLoaded", function () {
 	 * wpstream_dashboard_give_me_live_uri AJAX endpoint registered in
 	 * broadcaster-ajax.php. That handler delegates to
 	 * wpstream_portal_channel_start() which POSTs baker /channel/start
-	 * (Bearer token); baker provisions the plumber event and writes the
-	 * prod bookkeeping. The returned event_data carries the connection
+	 * (Bearer token); baker provisions the event and keeps its
+	 * own record of it. The returned event_data carries the connection
 	 * envelope (whipUrl, broadcastUrl, â€¦) but the caller MUST treat the
 	 * whipUrl as preliminary â€” see the unconditional Phase 3 poll in
 	 * startStreaming() for why. The authoritative whipUrl is the one
@@ -4635,14 +4691,14 @@ document.addEventListener("DOMContentLoaded", function () {
 	 *      their Copy-button payloads. These currently render baker's
 	 *      `obs_uri` / `obs_stream` server-side at page load; once Phase 3
 	 *      starts ticking, the same values may arrive (or refresh) live as
-	 *      plumber finishes provisioning. Updating them in-place avoids a
+	 *      the API finishes provisioning. Updating them in-place avoids a
 	 *      reload to see the encoder credentials.
 	 *
 	 * Called from every Phase 3 tick BEFORE the status decision branch
 	 * so encoder readouts populate as soon as baker has them, independent
 	 * of when the poll resolves on 'active' + whipUrl. This is the core
 	 * per-tick housekeeping that makes the External-encoder Copy buttons
-	 * useful the moment plumber surfaces obs_uri / obs_stream.
+	 * useful the moment the API surfaces obs_uri / obs_stream.
 	 *
 	 * @param {Object|null|undefined} response  Decoded baker /channel/info row.
 	 *                                          Safe on missing keys; missing
@@ -4765,7 +4821,7 @@ document.addEventListener("DOMContentLoaded", function () {
 	 * pollEventReady()
 	 *
 	 * Phase 3 of the turn-on flow â€” wraps the 10s setInterval that polls
-	 * wpstream_dashboard_check_event_status until the plumber event
+	 * wpstream_dashboard_check_event_status until the event
 	 * reports status === 'active'. Resolves with the FULL decoded event
 	 * data (including whipUrl + obs_uri + obs_stream + chat_url +
 	 * hls_playback_url + qos_url + stats_url) so the caller can hand the
@@ -4924,7 +4980,7 @@ document.addEventListener("DOMContentLoaded", function () {
 						// The 10s cadence is set by the setInterval below.
 						// applyInfoFromResponse() above has already mirrored
 						// whatever fields were present, so the External-encoder
-						// readouts will fill in as plumber writes them.
+						// readouts will fill in as the API returns them.
 					})
 					.catch(function (err) {
 						// Network errors on a single tick are non-fatal â€”
@@ -4939,7 +4995,7 @@ document.addEventListener("DOMContentLoaded", function () {
 			// after the 10s interval (NOT immediately). Plugin parity:
 			// plugins/plugin/public/js/start_streaming.js:237-239 does
 			// the same â€” no immediate first tick. The 10s delay gives
-			// plumber time to provision the event so baker's channel
+			// the backend time to provision the event so baker's channel
 			// record has transitioned to 'active' (or terminal 'error')
 			// by the time the first poll lands. An immediate first
 			// tick races the provisioning and sees the pre-start
@@ -5093,7 +5149,7 @@ document.addEventListener("DOMContentLoaded", function () {
 	 *
 	 * No backend calls happen in this function â€” Phase 4 is pure
 	 * client-side WebRTC. Server-side awareness of the live state comes
-	 * later from SNS callbacks updating the channel record on the prod DB
+	 * later from the backend updating the channel record
 	 * (which baker reads back via /channel/info on the next dashboard
 	 * load or poll tick).
 	 *
@@ -5398,7 +5454,55 @@ document.addEventListener("DOMContentLoaded", function () {
 						var nonceEl = document.getElementById('wpstream_start_event_nonce');
 						var nonce   = nonceEl ? nonceEl.value : '';
 
-						if (vars.ajax_url && nonce) {
+						/* Show one channel's RTMP URL and stream key in the
+						 * External-encoder panel, its Copy buttons and the
+						 * setup modal (Server / Stream key / Larix / QR) — one
+						 * data source. Empty values show the placeholder and
+						 * copy nothing, so a channel that failed to load never
+						 * offers the previous channel's destination. */
+						var showEncoderDetails = function (obsUri, obsStream) {
+							var placeholder = 'No channel selected';
+							var rtmpWrap    = document.querySelector('[data-wpstream-portal-bc-rtmp]');
+							if (rtmpWrap) {
+								var rtmpVal = rtmpWrap.querySelector('.wpstream_portal_share_row_val');
+								var rtmpBtn = rtmpWrap.querySelector('.wpstream_portal_copy_btn');
+								if (rtmpVal) { rtmpVal.textContent = obsUri !== '' ? obsUri : placeholder; }
+								if (rtmpBtn) { rtmpBtn.setAttribute('data-wpstream-portal-copy-value', obsUri); }
+							}
+							var keyWrap = document.querySelector('[data-wpstream-portal-bc-streamkey]');
+							if (keyWrap) {
+								var keyVal = keyWrap.querySelector('.wpstream_portal_share_row_val');
+								var keyBtn = keyWrap.querySelector('.wpstream_portal_copy_btn');
+								if (keyVal) { keyVal.textContent = obsStream !== '' ? obsStream : placeholder; }
+								if (keyBtn) { keyBtn.setAttribute('data-wpstream-portal-copy-value', obsStream); }
+							}
+							if (window.wpstreamPortal && window.wpstreamPortal.broadcaster &&
+								window.wpstreamPortal.broadcaster.encoderSetup) {
+								window.wpstreamPortal.broadcaster.encoderSetup.refresh(obsUri, obsStream);
+							}
+						};
+
+						/* The picked channel's status could not be read (request
+						 * failed, bad JSON, or nothing to ask with). Unless the user
+						 * has since picked another channel: drop the old channel's
+						 * values, run the normal channel-change reset (which lifts
+						 * the loading lock on Start) and say how to retry. */
+						var failChannelLoad = function () {
+							if (Number(resolveSelectedChannelId()) !== pickedId || resolveSelectedChannelDomain() !== (pickedDomain || 'wpstream.net')) return;
+							vars.channel_status  = '';
+							vars.whip_url        = '';
+							vars.is_channel_live = '';
+							vars.broadcast_url   = '';
+							vars.obs_uri         = '';
+							vars.obs_stream      = '';
+							showEncoderDetails('', '');
+							onChannelChange(pickedId, null);
+							showMessage(config.channel_load_failed || 'Could not load this channel. Pick it again to retry.', 'error');
+						};
+
+						if (!vars.ajax_url || !nonce) {
+							failChannelLoad();
+						} else {
 							var body = new URLSearchParams();
 							body.set('action',     ACTIONS.check_event_status);
 							body.set('nonce',      nonce);
@@ -5458,32 +5562,7 @@ document.addEventListener("DOMContentLoaded", function () {
 										 * button are addressed relative to the
 										 * wrapper so the markup can be reordered
 										 * without breaking this code. */
-										var placeholder = 'No channel selected';
-										var rtmpWrap    = document.querySelector('[data-wpstream-portal-bc-rtmp]');
-										if (rtmpWrap) {
-											var rtmpVal = rtmpWrap.querySelector('.wpstream_portal_share_row_val');
-											var rtmpBtn = rtmpWrap.querySelector('.wpstream_portal_copy_btn');
-											if (rtmpVal) { rtmpVal.textContent = derivedObsUri !== '' ? derivedObsUri : placeholder; }
-											if (rtmpBtn) { rtmpBtn.setAttribute('data-wpstream-portal-copy-value', derivedObsUri); }
-										}
-										var keyWrap = document.querySelector('[data-wpstream-portal-bc-streamkey]');
-										if (keyWrap) {
-											var keyVal = keyWrap.querySelector('.wpstream_portal_share_row_val');
-											var keyBtn = keyWrap.querySelector('.wpstream_portal_copy_btn');
-											if (keyVal) { keyVal.textContent = derivedObsStream !== '' ? derivedObsStream : placeholder; }
-											if (keyBtn) { keyBtn.setAttribute('data-wpstream-portal-copy-value', derivedObsStream); }
-										}
-
-										/* Keep the External-encoder setup modal in
-										 * sync with the side panel â€” ONE data source.
-										 * Pass the freshly derived obs_uri/obs_stream
-										 * directly so the modal's Server / Stream-Key /
-										 * Larix-RTMP / QR all reflect the newly-picked
-										 * channel without a second fetch. */
-										if (window.wpstreamPortal && window.wpstreamPortal.broadcaster &&
-											window.wpstreamPortal.broadcaster.encoderSetup) {
-											window.wpstreamPortal.broadcaster.encoderSetup.refresh(derivedObsUri, derivedObsStream);
-										}
+										showEncoderDetails(derivedObsUri, derivedObsStream);
 										/* embed_url â€” fresh per channel so the External-encoder
 										 * preview iframe (broadcaster.js, mode === 'external')
 										 * reads the right value on its next click. Empty-string
@@ -5563,12 +5642,10 @@ document.addEventListener("DOMContentLoaded", function () {
 											if (copyEl) { copyEl.setAttribute('data-wpstream-portal-copy-value', newContentId); }
 										});
 									} else {
-										/* Failure â†’ clear stale values so Phase 1
-										 * doesn't short-circuit on the old channel's
-										 * cached state. */
-										vars.channel_status  = '';
-										vars.whip_url        = '';
-										vars.is_channel_live = '';
+										/* The service answered but could not load the channel:
+										 * the same failure as a rejected request. */
+										failChannelLoad();
+										return;
 									}
 
 									/* Delegate the broadcaster STATE + QoS rebind to
@@ -5613,6 +5690,7 @@ document.addEventListener("DOMContentLoaded", function () {
 								})
 								.catch(function (err) {
 									console.error('Dropdown channel/info refresh failed:', err);
+									failChannelLoad();
 								})
 								/* Always lift the grey-out once the request settles â€” success
 								   OR failure â€” so the panel can never stay stuck dimmed. */
@@ -6025,6 +6103,35 @@ document.addEventListener("DOMContentLoaded", function () {
 		},
 
 		/**
+		 * Keep Tab / Shift+Tab inside the open modal: from the last control Tab
+		 * wraps to the first, from the first Shift+Tab wraps to the last, and a
+		 * focus that already sits outside the modal is pulled back in.
+		 * @param {Element}       el  The open [data-wpstream-portal-modal] element.
+		 * @param {KeyboardEvent} e   The Tab keydown event.
+		 */
+		keepFocusInside: function ( el, e ) {
+			// Step 1 — the controls the user can reach: enabled and actually shown.
+			var controls = Array.prototype.filter.call(
+				el.querySelectorAll( 'button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])' ),
+				function ( node ) { return ! node.disabled && node.getClientRects().length > 0; }
+			);
+			if ( ! controls.length ) { return; }
+			var first = controls[0];
+			var last  = controls[ controls.length - 1 ];
+			// Step 2 — wrap at either end, or pull stray focus back in.
+			if ( ! el.contains( document.activeElement ) ) {
+				e.preventDefault();
+				first.focus();
+			} else if ( e.shiftKey && document.activeElement === first ) {
+				e.preventDefault();
+				last.focus();
+			} else if ( ! e.shiftKey && document.activeElement === last ) {
+				e.preventDefault();
+				first.focus();
+			}
+		},
+
+		/**
 		 * Close a module modal. Same fade-out as the host modal.close
 		 * (instant when the OS asks for reduced motion).
 		 * @param {Element} el  The [data-wpstream-portal-modal] element.
@@ -6204,10 +6311,13 @@ document.addEventListener("DOMContentLoaded", function () {
 				root.addEventListener( 'click', function ( e ) { moduleUi.onRootClick( root, e ); } );
 			} );
 
-			// Escape closes the open module modal.
+			// Escape closes the open module modal; Tab stays inside it.
 			document.addEventListener( 'keydown', function ( e ) {
 				if ( e.key === 'Escape' && moduleUi._openModal ) {
 					moduleUi.closeModal( moduleUi._openModal );
+				}
+				if ( e.key === 'Tab' && moduleUi._openModal ) {
+					moduleUi.keepFocusInside( moduleUi._openModal, e );
 				}
 			} );
 		}
@@ -6245,6 +6355,11 @@ document.addEventListener("DOMContentLoaded", function () {
 	 * @return {void}
 	 */
 	function updateMeter( channelId, response ) {
+		// The status read also carries the server's quota decision for the recording switch.
+		if ( response && response.quota_locked && String( channelId ) === String( config.channel_id ) && config.recording_quota_reason !== response.quota_locked.recording ) {
+			config.recording_quota_reason = response.quota_locked.recording;
+			renderRecording();
+		}
 		if ( String( channelId ) !== String( config.channel_id ) || ! response || ! response.qos_url_data ) {
 			return;
 		}
