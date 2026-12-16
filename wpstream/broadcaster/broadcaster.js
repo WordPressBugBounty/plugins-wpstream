@@ -773,7 +773,8 @@ document.addEventListener("DOMContentLoaded", function () {
 	// for both browser-broadcast and external-encoder modes (a channel has one
 	// set of live stats regardless of ingest).
 	let qosSocket            = null;
-	let qosPollId            = null;
+	const QOS_SERIES_CAP     = 300;  // newest samples kept per series, same as the meter's history
+	let qosHistory           = null; // bwHistory held for the current socket; pushed bwData updates extend it
 
 	// External-encoder mode flag. True while the External tab is the active
 	// panel â€” in that mode there is no browser WebRTC peer, so the QoS
@@ -1410,10 +1411,40 @@ document.addEventListener("DOMContentLoaded", function () {
 	}
 
 	/**
-	 * Open the QoS meter socket (URL returned by the API) and start requesting getQos every
-	 * 5s. Each reply carries a bwHistory object; we read the live viewer
-	 * count and compute a health rating from it. Idempotent â€” bails if the
-	 * socket or poll is already running, leaving the cells' data untouched. Bails
+	 * Append one pushed bwData update to the held history. Every key except `time`
+	 * is a series name (viewers, bwIn, onair, streamSource, ...); its value becomes
+	 * a {time, val} entry, the same shape the first bwHistory uses. A series the
+	 * history did not have yet is created. Each series keeps its newest 300 entries.
+	 *
+	 * @param  {Object} history  The held bwHistory object (changed in place).
+	 * @param  {Object} bwData   The pushed update: {time, <series>: value}.
+	 * @return {void}
+	 */
+	function appendBwData( history, bwData ) {
+		Object.keys( bwData ).forEach( function ( key ) {
+			// `time` stamps the update; it is not a series of its own.
+			if ( key === 'time' ) {
+				return;
+			}
+			// Create the series on first sight, then add the new sample.
+			if ( ! Array.isArray( history[ key ] ) ) {
+				history[ key ] = [];
+			}
+			history[ key ].push( { time: bwData.time, val: bwData[ key ] } );
+			// Drop the oldest samples beyond the cap.
+			if ( history[ key ].length > QOS_SERIES_CAP ) {
+				history[ key ].splice( 0, history[ key ].length - QOS_SERIES_CAP );
+			}
+		} );
+	}
+
+	/**
+	 * Open the QoS meter socket (URL returned by the API) and send getQos ONCE. The
+	 * first reply carries the full bwHistory, which is held in memory; the meter then
+	 * pushes small bwData updates (one series value each) that are appended to the held
+	 * copy, and every change re-renders the cells from it. A new socket (reconnect)
+	 * sends its own getQos and replaces the held copy. Idempotent â€” bails if the
+	 * socket is already open, leaving the cells' data untouched. Bails
 	 * (no error) when wpstream_broadcaster_vars.qos_url_data is empty, so a
 	 * reconnect or the next go-live retries once baker has surfaced the URL.
 	 *
@@ -1432,8 +1463,8 @@ document.addEventListener("DOMContentLoaded", function () {
 	 * @return {void}
 	 */
 	function startQosStats( isRetry ) {
-		// Idempotency â€” only one socket + poll at a time.
-		if ( qosSocket || qosPollId ) {
+		// Idempotency â€” only one socket at a time.
+		if ( qosSocket ) {
 			log( '[broadcaster] startQosStats: already running â€” no-op' );
 			return;
 		}
@@ -1461,26 +1492,20 @@ document.addEventListener("DOMContentLoaded", function () {
 			return;
 		}
 
-		// On open: request immediately, then re-request every 5s. The
-		// reply is ~38 KB, so 5s is ample for viewers/health.
+		// A fresh socket starts with no held history.
+		qosHistory = null;
+
+		// On open: subscribe ONCE. getQos is a subscription, so the meter keeps
+		// pushing updates; asking again would only re-download the whole history.
 		qosSocket.addEventListener( 'open', function () {
 			log( '[broadcaster] QoS meter socket opened' );
 			if ( qosSocket && qosSocket.readyState === 1 ) {
 				qosSocket.send( '{"req":"getQos"}' );
-				// getSnapshot is sent ONCE on open (NOT on the 5s poll). The
-				// meter answers with a `settings` frame carrying
-				// settings.startTime, which drives the Duration ticker.
-				qosSocket.send( '{"req":"getSnapshot"}' );
 			}
-			qosPollId = setInterval( function () {
-				if ( qosSocket && qosSocket.readyState === 1 ) {
-					qosSocket.send( '{"req":"getQos"}' );
-				}
-			}, 5000 );
 		} );
 
 		// On message: parse, then dispatch by frame type. The `settings` frame
-		// (pushed in reply to getSnapshot) carries settings.startTime, stored for
+		// (the meter may push one at open) carries settings.startTime, stored for
 		// the Duration ticker; the bwHistory frame (getQos reply) feeds the other
 		// three stats through the shared renderer â€” same path for browser-broadcast
 		// and external modes.
@@ -1502,6 +1527,14 @@ document.addEventListener("DOMContentLoaded", function () {
 				setDurationStartFromQos( payload.settings.startTime );
 			}
 
+			// Keep ONE history per socket: the first bwHistory replaces whatever
+			// was held, and each pushed bwData update is appended to it.
+			if ( payload.bwHistory ) {
+				qosHistory = payload.bwHistory;
+			} else if ( payload.bwData && qosHistory ) {
+				appendBwData( qosHistory, payload.bwData );
+			}
+
 			// --- Source detection â€” the ONLY driver of the external-live gate.
 			// streamSource.kind === 'rtmp' means an EXTERNAL encoder is the live
 			// source â†’ Start DISABLED; 'browser' (or missing/unknown) means no
@@ -1511,8 +1544,8 @@ document.addEventListener("DOMContentLoaded", function () {
 			var kind = null;
 			if ( payload.bwData && payload.bwData.streamSource && payload.bwData.streamSource.kind ) {
 				kind = payload.bwData.streamSource.kind;
-			} else if ( payload.bwHistory && payload.bwHistory.streamSource && payload.bwHistory.streamSource.length ) {
-				var srcSeries = payload.bwHistory.streamSource;
+			} else if ( qosHistory && qosHistory.streamSource && qosHistory.streamSource.length ) {
+				var srcSeries = qosHistory.streamSource;
 				var lastSrc   = srcSeries[ srcSeries.length - 1 ];
 				if ( lastSrc && lastSrc.val && lastSrc.val.kind ) {
 					kind = lastSrc.val.kind;
@@ -1535,7 +1568,7 @@ document.addEventListener("DOMContentLoaded", function () {
 			// on the channel WE publish (QoS reports our own kind === 'browser');
 			// on any OTHER selected channel read its true source even while a browser
 			// broadcast is still running elsewhere.
-			var onairSeries = payload.bwHistory && payload.bwHistory.onair;
+			var onairSeries = qosHistory && qosHistory.onair;
 			var confirmedOffAir = !! onairSeries && onairSeries.length > 0 && onairSeries[ onairSeries.length - 1 ].val === false;
 			if ( ! selectedIsPublishing() && ( kind !== null || confirmedOffAir ) ) {
 				if ( externalRtmpLive !== isRtmp ) {
@@ -1544,13 +1577,15 @@ document.addEventListener("DOMContentLoaded", function () {
 				}
 			}
 
-			if ( ! payload.bwHistory ) {
+			// Only a history or a pushed update changes the numbers; other
+			// frames (metaData, status, ...) carry nothing to redraw.
+			if ( ! qosHistory || ! ( payload.bwHistory || payload.bwData ) ) {
 				return;
 			}
-			renderChannelStats( payload.bwHistory );
+			renderChannelStats( qosHistory );
 		} );
 
-		// On error/close: log only, then clear the poll + null the handles
+		// On error/close: log only, then null the handles
 		// so a later startQosStats() can cleanly reopen.
 		//
 		// Capture THIS socket so a late close/error from a SUPERSEDED socket
@@ -1566,17 +1601,14 @@ document.addEventListener("DOMContentLoaded", function () {
 			if ( qosSocket !== thisSocket ) {
 				return;
 			}
-			if ( qosPollId ) {
-				clearInterval( qosPollId );
-				qosPollId = null;
-			}
 			// Stop the Duration ticker and forget the stored start time so a
-			// later reconnect re-syncs cleanly from the next settings frame.
+			// later reconnect re-syncs cleanly from the next history frame.
 			if ( durationTimerId ) {
 				clearInterval( durationTimerId );
 				durationTimerId = null;
 			}
 			qosStartTime = null;
+			qosHistory = null;
 			qosSocket = null;
 			// The source is gone once the socket closes â€” clear the rtmp flag and
 			// re-run the state machine (when this isn't our own browser session)
@@ -1603,10 +1635,6 @@ document.addEventListener("DOMContentLoaded", function () {
 	 */
 	function stopQosStats() {
 		log( '[broadcaster] stopQosStats() â€” closing QoS socket + resetting Viewers/Health', { had_socket: !!qosSocket } );
-		if ( qosPollId ) {
-			clearInterval( qosPollId );
-			qosPollId = null;
-		}
 		// Stop the Duration ticker and clear the stored QoS start time â€” the
 		// duration cell is reset to its placeholder by the callers
 		// (stopLiveStatsTimers / stopExternalStats / onChannelChange).
@@ -1623,6 +1651,7 @@ document.addEventListener("DOMContentLoaded", function () {
 			try { qosSocket.close(); } catch ( e ) { /* already closing */ }
 			qosSocket = null;
 		}
+		qosHistory = null;
 		if ( statViewersEl ) setStatText( 'viewers', VIEWERS_DEFAULT );
 		applyHealth( HEALTH_DEFAULT );
 	}

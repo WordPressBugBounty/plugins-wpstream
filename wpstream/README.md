@@ -4,7 +4,7 @@ Tags: live streaming, video streaming, video on demand, pay per view, live shopp
 Requires at least: 5.8
 Tested up to: 7.0
 Requires PHP: 7.1
-Stable tag: 4.15.2
+Stable tag: 4.15.3
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -145,6 +145,9 @@ Please report security bugs found in the source code of the WpStream plugin thro
 
 
 == Changelog ==
+
+= 4.15.3 =
+* Fix - The browser broadcaster no longer downloads the full statistics history every 5 seconds or snapshot images it never shows; an open broadcaster page now uses about 5 KB of statistics data a minute instead of about 300 KB
 
 = 4.15.2 =
 * Fix - Password-protected videos and channels show no player, and give no playback link, until the visitor enters the password
